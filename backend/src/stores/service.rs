@@ -2,15 +2,24 @@
 //!
 //! Platform role sengaja tidak ikut dihitung: administrator platform tidak
 //! otomatis menjadi `owner` atau `staff` pada toko mana pun.
+//!
+//! AXUM-08: keputusan otorisasi dan operasi data toko dijalankan atomik oleh
+//! repository; service hanya memetakan hasil ke error domain dan memegang
+//! matriks role.
 
 use crate::domain::DomainError;
 use crate::users::model::{StoreMembership, StoreRole, User};
 use crate::users::validation::is_uuid;
 
 use super::model::Store;
-use super::repository::{StoreMembershipRepository, StoreRepository, StoreRepositoryError};
+use super::repository::{
+    StoreAccessRepository, StoreReadOutcome, StoreRepositoryError, StoreUpdateOutcome,
+};
 
 pub const MAX_STORE_NAME_CHARS: usize = 120;
+
+const VIEW_STORE_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+const MANAGE_STORE_ROLES: &[StoreRole] = &[StoreRole::Owner];
 
 /// Operasi toko yang membutuhkan pemeriksaan role toko.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,19 +30,32 @@ pub enum StoreAction {
     ManageStore,
 }
 
+/// Daftar role yang diizinkan untuk sebuah operasi toko.
+pub fn allowed_roles(action: StoreAction) -> &'static [StoreRole] {
+    match action {
+        StoreAction::ViewStore => VIEW_STORE_ROLES,
+        StoreAction::ManageStore => MANAGE_STORE_ROLES,
+    }
+}
+
 /// Matriks izin role toko yang eksplisit.
 pub fn role_allows(role: StoreRole, action: StoreAction) -> bool {
-    match (role, action) {
-        (StoreRole::Owner, StoreAction::ViewStore | StoreAction::ManageStore) => true,
-        (StoreRole::Staff, StoreAction::ViewStore) => true,
-        (StoreRole::Staff, StoreAction::ManageStore) => false,
-    }
+    allowed_roles(action).contains(&role)
 }
 
 fn map_repository_error(err: StoreRepositoryError) -> DomainError {
     match err {
         StoreRepositoryError::Backend(detail) => DomainError::internal(detail),
     }
+}
+
+fn ensure_active(user: &User) -> Result<(), DomainError> {
+    if !user.is_active {
+        return Err(DomainError::unauthenticated(
+            "Token tidak valid atau sudah berakhir.",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_store_id(store_id: &str) -> Result<&str, DomainError> {
@@ -47,49 +69,41 @@ fn validate_store_id(store_id: &str) -> Result<&str, DomainError> {
     Ok(candidate)
 }
 
-/// Pastikan `user` aktif dan terdaftar di `store_members` untuk `store_id`
-/// dengan role yang mengizinkan `action`.
-pub async fn authorize_store_member(
-    memberships: &dyn StoreMembershipRepository,
-    user: &User,
-    store_id: &str,
-    action: StoreAction,
-) -> Result<StoreMembership, DomainError> {
-    if !user.is_active {
-        return Err(DomainError::unauthenticated(
-            "Token tidak valid atau sudah berakhir.",
-        ));
-    }
-    let store_id = validate_store_id(store_id)?;
-    let membership = memberships
-        .find_membership(&user.id, store_id)
-        .await
-        .map_err(map_repository_error)?
-        .ok_or_else(|| DomainError::forbidden("Anda bukan anggota toko ini."))?;
-    if !role_allows(membership.role, action) {
-        return Err(DomainError::forbidden(
-            "Role toko Anda tidak mengizinkan operasi ini.",
-        ));
-    }
-    Ok(membership)
+fn inactive_user_error() -> DomainError {
+    DomainError::unauthenticated("Token tidak valid atau sudah berakhir.")
 }
 
-/// Ambil data toko untuk anggota toko (`owner`/`staff`).
+fn not_member_error() -> DomainError {
+    DomainError::forbidden("Anda bukan anggota toko ini.")
+}
+
+fn role_denied_error() -> DomainError {
+    DomainError::forbidden("Role toko Anda tidak mengizinkan operasi ini.")
+}
+
+/// Ambil data toko untuk anggota toko (`owner`/`staff`) secara atomik.
 pub async fn get_store(
-    memberships: &dyn StoreMembershipRepository,
-    stores: &dyn StoreRepository,
+    repository: &dyn StoreAccessRepository,
     user: &User,
     store_id: &str,
 ) -> Result<(Store, StoreMembership), DomainError> {
-    let membership =
-        authorize_store_member(memberships, user, store_id, StoreAction::ViewStore).await?;
+    ensure_active(user)?;
     let store_id = validate_store_id(store_id)?;
-    let store = stores
-        .find_by_id(store_id)
+    let outcome = repository
+        .get_store_for_member(&user.id, store_id)
         .await
-        .map_err(map_repository_error)?
-        .ok_or_else(|| DomainError::not_found("Toko tidak ditemukan."))?;
-    Ok((store, membership))
+        .map_err(map_repository_error)?;
+    match outcome {
+        StoreReadOutcome::Found { store, membership } => {
+            if !role_allows(membership.role, StoreAction::ViewStore) {
+                return Err(role_denied_error());
+            }
+            Ok((*store, *membership))
+        }
+        StoreReadOutcome::NotMember => Err(not_member_error()),
+        StoreReadOutcome::InactiveUser => Err(inactive_user_error()),
+        StoreReadOutcome::StoreMissing => Err(DomainError::not_found("Toko tidak ditemukan.")),
+    }
 }
 
 /// Normalisasi dan validasi nama toko sesuai constraint `stores.name`.
@@ -111,29 +125,47 @@ pub fn normalize_store_name(raw: &str) -> Result<String, DomainError> {
     Ok(name.to_owned())
 }
 
-/// Ubah nama toko; hanya `owner` toko bersangkutan yang diizinkan.
+/// Ubah nama toko; hanya `owner` toko bersangkutan yang diizinkan. Lock dan
+/// UPDATE dijalankan atomik oleh repository agar revocation/role change
+/// konkuren tidak dapat disusupi mutasi.
 pub async fn update_store(
-    memberships: &dyn StoreMembershipRepository,
-    stores: &dyn StoreRepository,
+    repository: &dyn StoreAccessRepository,
     user: &User,
     store_id: &str,
     raw_name: &str,
 ) -> Result<Store, DomainError> {
-    authorize_store_member(memberships, user, store_id, StoreAction::ManageStore).await?;
+    ensure_active(user)?;
     let store_id = validate_store_id(store_id)?;
     let name = normalize_store_name(raw_name)?;
-    stores
-        .update_name(store_id, &name)
+    let outcome = repository
+        .update_store_name_for_roles(
+            &user.id,
+            store_id,
+            &name,
+            allowed_roles(StoreAction::ManageStore),
+        )
         .await
-        .map_err(map_repository_error)?
-        .ok_or_else(|| DomainError::not_found("Toko tidak ditemukan."))
+        .map_err(map_repository_error)?;
+    match outcome {
+        StoreUpdateOutcome::Updated(store) => Ok(store),
+        StoreUpdateOutcome::RoleDenied => Err(role_denied_error()),
+        StoreUpdateOutcome::NotMember => Err(not_member_error()),
+        StoreUpdateOutcome::InactiveUser => Err(inactive_user_error()),
+        StoreUpdateOutcome::StoreMissing => Err(DomainError::not_found("Toko tidak ditemukan.")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stores::repository::{InMemoryStoreMembershipRepository, in_memory_membership};
+    use crate::stores::repository::{
+        InMemoryStoreAccessRepository, in_memory_membership, in_memory_store,
+    };
     use crate::users::PlatformRole;
+
+    const USER_ID: &str = "00000000-0000-4000-8000-000000000001";
+    const OTHER_USER_ID: &str = "00000000-0000-4000-8000-000000000002";
+    const STORE_ID: &str = "00000000-0000-4000-8000-000000000010";
 
     fn user(id: &str, active: bool) -> User {
         User {
@@ -148,12 +180,27 @@ mod tests {
         }
     }
 
+    fn repo_with(role: StoreRole) -> InMemoryStoreAccessRepository {
+        let repo = InMemoryStoreAccessRepository::new();
+        repo.insert_store(in_memory_store(STORE_ID, "Toko Awal"));
+        repo.insert_membership(in_memory_membership(USER_ID, STORE_ID, role));
+        repo
+    }
+
     #[test]
     fn role_matrix_separates_owner_and_staff() {
         assert!(role_allows(StoreRole::Owner, StoreAction::ViewStore));
         assert!(role_allows(StoreRole::Owner, StoreAction::ManageStore));
         assert!(role_allows(StoreRole::Staff, StoreAction::ViewStore));
         assert!(!role_allows(StoreRole::Staff, StoreAction::ManageStore));
+        for action in [StoreAction::ViewStore, StoreAction::ManageStore] {
+            for role in [StoreRole::Owner, StoreRole::Staff] {
+                assert_eq!(
+                    role_allows(role, action),
+                    allowed_roles(action).contains(&role)
+                );
+            }
+        }
     }
 
     #[test]
@@ -168,65 +215,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_non_member_staff_manage_and_inactive_user() {
-        let user_id = "00000000-0000-4000-8000-000000000001";
-        let store_id = "00000000-0000-4000-8000-000000000010";
-        let repo = InMemoryStoreMembershipRepository::new();
+    async fn read_and_update_enforce_membership_and_roles() {
+        let owner_repo = repo_with(StoreRole::Owner);
+        let (store, membership) = get_store(&owner_repo, &user(USER_ID, true), STORE_ID)
+            .await
+            .expect("owner boleh membaca");
+        assert_eq!(store.name, "Toko Awal");
+        assert_eq!(membership.role, StoreRole::Owner);
 
-        let err = authorize_store_member(
-            &repo,
-            &user(user_id, true),
-            store_id,
-            StoreAction::ViewStore,
+        let updated = update_store(&owner_repo, &user(USER_ID, true), STORE_ID, "  Toko Baru ")
+            .await
+            .expect("owner boleh mengubah");
+        assert_eq!(updated.name, "Toko Baru");
+
+        let staff_repo = repo_with(StoreRole::Staff);
+        assert!(
+            get_store(&staff_repo, &user(USER_ID, true), STORE_ID)
+                .await
+                .is_ok()
+        );
+        let err = update_store(&staff_repo, &user(USER_ID, true), STORE_ID, "Tidak Boleh")
+            .await
+            .expect_err("staff tidak boleh manage");
+        assert!(matches!(err, DomainError::Forbidden(_)));
+        let (store, _) = get_store(&staff_repo, &user(USER_ID, true), STORE_ID)
+            .await
+            .expect("baca ulang");
+        assert_eq!(store.name, "Toko Awal");
+
+        let err = get_store(&owner_repo, &user(OTHER_USER_ID, true), STORE_ID)
+            .await
+            .expect_err("bukan anggota");
+        assert!(matches!(err, DomainError::Forbidden(_)));
+        let err = update_store(
+            &owner_repo,
+            &user(OTHER_USER_ID, true),
+            STORE_ID,
+            "Tidak Boleh",
         )
         .await
         .expect_err("bukan anggota");
         assert!(matches!(err, DomainError::Forbidden(_)));
 
-        repo.insert(in_memory_membership(user_id, store_id, StoreRole::Staff));
-        assert!(
-            authorize_store_member(
-                &repo,
-                &user(user_id, true),
-                store_id,
-                StoreAction::ViewStore
-            )
+        let err = get_store(&owner_repo, &user(USER_ID, false), STORE_ID)
             .await
-            .is_ok()
-        );
-        let err = authorize_store_member(
-            &repo,
-            &user(user_id, true),
-            store_id,
-            StoreAction::ManageStore,
-        )
-        .await
-        .expect_err("staff tidak boleh manage");
-        assert!(matches!(err, DomainError::Forbidden(_)));
+            .expect_err("user nonaktif");
+        assert!(matches!(err, DomainError::Unauthenticated(_)));
+        let err = update_store(&owner_repo, &user(USER_ID, false), STORE_ID, "Tidak Boleh")
+            .await
+            .expect_err("user nonaktif");
+        assert!(matches!(err, DomainError::Unauthenticated(_)));
+    }
 
-        let err = authorize_store_member(
-            &repo,
-            &user(user_id, false),
-            store_id,
-            StoreAction::ViewStore,
-        )
-        .await
-        .expect_err("user nonaktif");
+    #[tokio::test]
+    async fn inactive_user_in_repository_is_rejected_atomically() {
+        let repo = repo_with(StoreRole::Owner);
+        repo.set_user_inactive(USER_ID);
+        let err = update_store(&repo, &user(USER_ID, true), STORE_ID, "Tidak Boleh")
+            .await
+            .expect_err("user nonaktif di repository");
+        assert!(matches!(err, DomainError::Unauthenticated(_)));
+        let err = get_store(&repo, &user(USER_ID, true), STORE_ID)
+            .await
+            .expect_err("user nonaktif di repository");
         assert!(matches!(err, DomainError::Unauthenticated(_)));
     }
 
     #[tokio::test]
     async fn rejects_invalid_store_id_with_validation_error() {
-        let repo = InMemoryStoreMembershipRepository::new();
-        let user_id = "00000000-0000-4000-8000-000000000001";
-        let err = authorize_store_member(
-            &repo,
-            &user(user_id, true),
-            "bukan-uuid",
-            StoreAction::ViewStore,
-        )
-        .await
-        .expect_err("uuid invalid");
+        let repo = InMemoryStoreAccessRepository::new();
+        let err = get_store(&repo, &user(USER_ID, true), "bukan-uuid")
+            .await
+            .expect_err("uuid invalid");
+        assert!(matches!(err, DomainError::Validation { .. }));
+        let err = update_store(&repo, &user(USER_ID, true), "bukan-uuid", "Nama")
+            .await
+            .expect_err("uuid invalid");
         assert!(matches!(err, DomainError::Validation { .. }));
     }
 }

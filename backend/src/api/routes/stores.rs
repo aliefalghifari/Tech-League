@@ -19,13 +19,7 @@ pub async fn detail(
     AuthenticatedUser(user): AuthenticatedUser,
     Path(store_id): Path<String>,
 ) -> Result<Json<StoreDetailResponse>, ApiError> {
-    let (store, membership) = service::get_store(
-        state.memberships(),
-        state.store_repository(),
-        &user,
-        &store_id,
-    )
-    .await?;
+    let (store, membership) = service::get_store(state.store_access(), &user, &store_id).await?;
     Ok(Json(StoreDetailResponse {
         store: StoreResponse::from(&store),
         membership: StoreMembershipResponse {
@@ -40,14 +34,8 @@ pub async fn update(
     Path(store_id): Path<String>,
     ApiJson(payload): ApiJson<UpdateStoreRequest>,
 ) -> Result<Json<StoreEnvelope>, ApiError> {
-    let store = service::update_store(
-        state.memberships(),
-        state.store_repository(),
-        &user,
-        &store_id,
-        &payload.name,
-    )
-    .await?;
+    let store =
+        service::update_store(state.store_access(), &user, &store_id, &payload.name).await?;
     Ok(Json(StoreEnvelope {
         store: StoreResponse::from(&store),
     }))

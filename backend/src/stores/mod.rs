@@ -1,4 +1,4 @@
-//! Domain toko dan otorisasi keanggotaan toko (AXUM-07).
+//! Domain toko dan otorisasi keanggotaan toko (AXUM-07/08).
 //!
 //! `store_members` adalah satu-satunya sumber otoritatif untuk role toko
 //! (`owner`/`staff`); kolom legacy `users.store_id`/`users.role` tidak dipakai.
@@ -13,9 +13,9 @@ pub use dto::{
     StoreDetailResponse, StoreEnvelope, StoreMembershipResponse, StoreResponse, UpdateStoreRequest,
 };
 pub use model::Store;
-pub use postgres::{PostgresStoreMembershipRepository, PostgresStoreRepository};
+pub use postgres::PostgresStoreAccessRepository;
 pub use repository::{
-    InMemoryStoreMembershipRepository, InMemoryStoreRepository, StoreMembershipRepository,
-    StoreRepository, StoreRepositoryError, StoreRepositoryFuture,
+    InMemoryStoreAccessRepository, StoreAccessRepository, StoreReadOutcome, StoreRepositoryError,
+    StoreRepositoryFuture, StoreUpdateOutcome,
 };
-pub use service::{StoreAction, authorize_store_member, get_store, role_allows, update_store};
+pub use service::{StoreAction, allowed_roles, get_store, role_allows, update_store};

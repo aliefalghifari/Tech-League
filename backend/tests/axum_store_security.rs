@@ -1,5 +1,6 @@
-//! Integration test AXUM-07: verifikasi keamanan AuthN/AuthZ/rate limit dan
-//! isolasi akses antartoko berbasis `store_members` pada PostgreSQL nyata.
+//! Integration test AXUM-07/08: verifikasi keamanan AuthN/AuthZ/rate limit,
+//! isolasi akses antartoko berbasis `store_members`, dan konsistensi
+//! authorization atomik pada operasi konkuren di PostgreSQL nyata.
 //!
 //! Aktif hanya bila `TEST_DATABASE_URL` dan `TEST_DATABASE_SSL_ROOT_CERT` di-set
 //! dan database sudah dimigrasi (0001–0005).
@@ -364,6 +365,56 @@ async fn store_name(pool: &SqlxPool, store_id: &str) -> String {
         .fetch_one(pool.pool())
         .await
         .expect("baca nama toko")
+}
+
+async fn store_updated_at(pool: &SqlxPool, store_id: &str) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+         FROM stores WHERE id = $1::uuid",
+    )
+    .bind(store_id)
+    .fetch_one(pool.pool())
+    .await
+    .expect("baca updated_at toko")
+}
+
+fn patch_store(addr: SocketAddr, token: String, store_id: String, name: &'static str) -> Reply {
+    request(
+        addr,
+        "PATCH",
+        &format!("/api/v1/stores/{store_id}"),
+        &[("Authorization", &bearer(&token))],
+        Some(&json!({ "name": name })),
+    )
+}
+
+async fn wait_until_request_blocks(reply_rx: &mpsc::Receiver<(u16, String)>, label: &str) {
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+        .await
+        .expect("sleep blocking");
+    match reply_rx.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => {}
+        Ok((status, body)) => {
+            panic!("{label}: request selesai sebelum lock dilepas (status={status}, body={body})")
+        }
+        Err(mpsc::TryRecvError::Disconnected) => {
+            panic!("{label}: thread request terputus sebelum lock dilepas")
+        }
+    }
+}
+
+fn spawn_patch(
+    addr: SocketAddr,
+    token: String,
+    store_id: String,
+    name: &'static str,
+) -> (mpsc::Receiver<(u16, String)>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let reply = patch_store(addr, token, store_id, name);
+        let _ = tx.send((reply.status, reply.body));
+    });
+    (rx, handle)
 }
 
 async fn active_session_count(pool: &SqlxPool, user_id: &str) -> i64 {
@@ -857,6 +908,264 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
     let _ = staff_a_membership;
 
     cleanup(&pool, &prefix, &[store_a, store_b]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_membership_revocation_serializes_with_store_mutation() {
+    let Some((server, pool, prefix)) = setup(1000).await else {
+        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
+        return;
+    };
+    let password_hash = hash_password(PASSWORD).expect("hash password uji");
+    let store_id = seed_store(&pool, &format!("{prefix} Toko Konkuren")).await;
+    let owner_email = format!("{prefix}-owner@example.com");
+    let owner_id = seed_user(&pool, &owner_email, &password_hash, "user").await;
+    let membership_id = seed_membership(&pool, &owner_id, &store_id, "owner").await;
+    let login_reply = login(server.addr, &owner_email, PASSWORD);
+    assert_eq!(login_reply.status, 200, "body: {}", login_reply.body);
+    let owner_token = access_token(&login_reply);
+
+    let original_name = store_name(&pool, &store_id).await;
+    let original_updated_at = store_updated_at(&pool, &store_id).await;
+
+    // Revocation di transaksi terpisah (belum commit) memegang lock baris
+    // store_members. PATCH harus menunggu, lalu ditolak setelah commit.
+    let mut revocation = pool.pool().begin().await.expect("begin revocation");
+    let deleted = sqlx::query("DELETE FROM store_members WHERE id = $1::uuid")
+        .bind(&membership_id)
+        .execute(&mut *revocation)
+        .await
+        .expect("hapus membership dalam transaksi");
+    assert_eq!(deleted.rows_affected(), 1);
+
+    let (reply_rx, handle) = spawn_patch(
+        server.addr,
+        owner_token.clone(),
+        store_id.clone(),
+        "Tidak Boleh Direvokasi",
+    );
+    wait_until_request_blocks(&reply_rx, "revocation").await;
+    revocation.commit().await.expect("commit revocation");
+
+    let (status, body) = reply_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("response PATCH setelah revocation commit");
+    handle.join().expect("thread PATCH");
+    assert_eq!(status, 403, "body: {body}");
+    let parsed: Value = serde_json::from_str(&body).expect("body JSON");
+    assert_eq!(parsed["error"]["code"], "FORBIDDEN");
+    assert_eq!(store_name(&pool, &store_id).await, original_name);
+    assert_eq!(
+        store_updated_at(&pool, &store_id).await,
+        original_updated_at
+    );
+
+    let after_revocation = patch_store(
+        server.addr,
+        owner_token,
+        store_id.clone(),
+        "Tetap Tidak Boleh",
+    );
+    assert_eq!(
+        after_revocation.status, 403,
+        "body: {}",
+        after_revocation.body
+    );
+    assert_eq!(store_name(&pool, &store_id).await, original_name);
+
+    cleanup(&pool, &prefix, &[store_id]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_role_changes_serialize_with_store_mutation() {
+    let Some((server, pool, prefix)) = setup(1000).await else {
+        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
+        return;
+    };
+    let password_hash = hash_password(PASSWORD).expect("hash password uji");
+    let store_id = seed_store(&pool, &format!("{prefix} Toko Role")).await;
+    let owner_email = format!("{prefix}-owner@example.com");
+    let staff_email = format!("{prefix}-staff@example.com");
+    let owner_id = seed_user(&pool, &owner_email, &password_hash, "user").await;
+    let staff_id = seed_user(&pool, &staff_email, &password_hash, "user").await;
+    seed_membership(&pool, &owner_id, &store_id, "owner").await;
+    seed_membership(&pool, &staff_id, &store_id, "staff").await;
+
+    let owner_login = login(server.addr, &owner_email, PASSWORD);
+    assert_eq!(owner_login.status, 200, "body: {}", owner_login.body);
+    let owner_token = access_token(&owner_login);
+    let staff_login = login(server.addr, &staff_email, PASSWORD);
+    assert_eq!(staff_login.status, 200, "body: {}", staff_login.body);
+    let staff_token = access_token(&staff_login);
+
+    let original_name = store_name(&pool, &store_id).await;
+    let original_updated_at = store_updated_at(&pool, &store_id).await;
+
+    // Demosi owner -> staff yang belum commit menahan lock membership; PATCH
+    // owner harus menunggu lalu ditolak tanpa mutasi.
+    let mut demotion = pool.pool().begin().await.expect("begin demotion");
+    let demoted = sqlx::query(
+        "UPDATE store_members SET role = 'staff' \
+         WHERE user_id = $1::uuid AND store_id = $2::uuid",
+    )
+    .bind(&owner_id)
+    .bind(&store_id)
+    .execute(&mut *demotion)
+    .await
+    .expect("demosi dalam transaksi");
+    assert_eq!(demoted.rows_affected(), 1);
+
+    let (reply_rx, handle) = spawn_patch(
+        server.addr,
+        owner_token.clone(),
+        store_id.clone(),
+        "Tidak Boleh Demosi",
+    );
+    wait_until_request_blocks(&reply_rx, "demotion").await;
+    demotion.commit().await.expect("commit demotion");
+
+    let (status, body) = reply_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("response PATCH setelah demosi commit");
+    handle.join().expect("thread PATCH");
+    assert_eq!(status, 403, "body: {body}");
+    assert_eq!(store_name(&pool, &store_id).await, original_name);
+    assert_eq!(
+        store_updated_at(&pool, &store_id).await,
+        original_updated_at
+    );
+
+    // Promosi staff -> owner yang belum commit juga menahan PATCH; setelah
+    // commit, mutasi diizinkan dan nama toko berubah.
+    let mut promotion = pool.pool().begin().await.expect("begin promotion");
+    let promoted = sqlx::query(
+        "UPDATE store_members SET role = 'owner' \
+         WHERE user_id = $1::uuid AND store_id = $2::uuid",
+    )
+    .bind(&staff_id)
+    .bind(&store_id)
+    .execute(&mut *promotion)
+    .await
+    .expect("promosi dalam transaksi");
+    assert_eq!(promoted.rows_affected(), 1);
+
+    let (reply_rx, handle) = spawn_patch(
+        server.addr,
+        staff_token.clone(),
+        store_id.clone(),
+        "Toko Setelah Promosi",
+    );
+    wait_until_request_blocks(&reply_rx, "promotion").await;
+    promotion.commit().await.expect("commit promotion");
+
+    let (status, body) = reply_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("response PATCH setelah promosi commit");
+    handle.join().expect("thread PATCH");
+    assert_eq!(status, 200, "body: {body}");
+    let parsed: Value = serde_json::from_str(&body).expect("body JSON");
+    assert_eq!(parsed["store"]["name"], "Toko Setelah Promosi");
+    assert_eq!(store_name(&pool, &store_id).await, "Toko Setelah Promosi");
+
+    // Owner yang sudah didemosi tidak lagi bisa mengubah toko.
+    let demoted_owner = patch_store(
+        server.addr,
+        owner_token,
+        store_id.clone(),
+        "Tetap Tidak Boleh",
+    );
+    assert_eq!(demoted_owner.status, 403, "body: {}", demoted_owner.body);
+
+    cleanup(&pool, &prefix, &[store_id]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_deactivation_blocks_mutation_and_inactive_read_is_rejected() {
+    let Some((server, pool, prefix)) = setup(1000).await else {
+        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
+        return;
+    };
+    let password_hash = hash_password(PASSWORD).expect("hash password uji");
+    let store_id = seed_store(&pool, &format!("{prefix} Toko Nonaktif")).await;
+    let owner_email = format!("{prefix}-owner@example.com");
+    let owner_id = seed_user(&pool, &owner_email, &password_hash, "user").await;
+    seed_membership(&pool, &owner_id, &store_id, "owner").await;
+    let login_reply = login(server.addr, &owner_email, PASSWORD);
+    assert_eq!(login_reply.status, 200, "body: {}", login_reply.body);
+    let owner_token = access_token(&login_reply);
+
+    let original_name = store_name(&pool, &store_id).await;
+    let original_updated_at = store_updated_at(&pool, &store_id).await;
+
+    // Deaktivasi akun belum commit: extractor masih melihat user aktif dari
+    // snapshot lamanya, tetapi transaksi mutasi menunggu lock users FOR SHARE.
+    let mut deactivation = pool.pool().begin().await.expect("begin deactivation");
+    let deactivated = sqlx::query("UPDATE users SET is_active = false WHERE id = $1::uuid")
+        .bind(&owner_id)
+        .execute(&mut *deactivation)
+        .await
+        .expect("nonaktifkan user dalam transaksi");
+    assert_eq!(deactivated.rows_affected(), 1);
+
+    let (reply_rx, handle) = spawn_patch(
+        server.addr,
+        owner_token.clone(),
+        store_id.clone(),
+        "Tidak Boleh Nonaktif",
+    );
+    wait_until_request_blocks(&reply_rx, "deactivation").await;
+    deactivation.commit().await.expect("commit deactivation");
+
+    let (status, body) = reply_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("response PATCH setelah deaktivasi commit");
+    handle.join().expect("thread PATCH");
+    assert_eq!(status, 401, "body: {body}");
+    let parsed: Value = serde_json::from_str(&body).expect("body JSON");
+    assert_eq!(parsed["error"]["code"], "UNAUTHENTICATED");
+    assert_eq!(store_name(&pool, &store_id).await, original_name);
+    assert_eq!(
+        store_updated_at(&pool, &store_id).await,
+        original_updated_at
+    );
+
+    // Pemeriksaan is_active juga terjadi di repository baca/mutasi atomik,
+    // bukan hanya di extractor AuthenticatedUser.
+    let repository =
+        tech_league_backend::stores::PostgresStoreAccessRepository::new(Arc::clone(&pool));
+    let stale_active_user = tech_league_backend::users::User {
+        id: owner_id.clone(),
+        full_name: "Pengguna Uji".to_owned(),
+        email: owner_email.clone(),
+        password_hash: password_hash.clone(),
+        platform_role: PlatformRole::User,
+        is_active: true,
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00Z".to_owned(),
+    };
+    let update_err = tech_league_backend::stores::update_store(
+        &repository,
+        &stale_active_user,
+        &store_id,
+        "Tidak Boleh Nonaktif",
+    )
+    .await
+    .expect_err("cek is_active atomik harus menolak mutasi");
+    assert!(matches!(
+        update_err,
+        tech_league_backend::domain::DomainError::Unauthenticated(_)
+    ));
+    let read_err =
+        tech_league_backend::stores::get_store(&repository, &stale_active_user, &store_id)
+            .await
+            .expect_err("cek is_active atomik harus menolak baca");
+    assert!(matches!(
+        read_err,
+        tech_league_backend::domain::DomainError::Unauthenticated(_)
+    ));
+    assert_eq!(store_name(&pool, &store_id).await, original_name);
+
+    cleanup(&pool, &prefix, &[store_id]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

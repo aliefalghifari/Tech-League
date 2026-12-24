@@ -1,6 +1,10 @@
-//! Kontrak repository toko dan keanggotaan toko (SQLx/PostgreSQL + in-memory test).
+//! Kontrak repository akses toko (SQLx/PostgreSQL + in-memory test).
+//!
+//! AXUM-08: operasi baca dan mutasi menggabungkan pemeriksaan keanggotaan
+//! dengan akses data toko agar keputusan otorisasi tidak memakai hasil cek
+//! yang sudah stale.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -28,98 +32,143 @@ impl fmt::Display for StoreRepositoryError {
 
 impl std::error::Error for StoreRepositoryError {}
 
-/// Kontrak repository keanggotaan toko; sumber data hanya tabel `store_members`.
-pub trait StoreMembershipRepository: Send + Sync {
-    fn find_membership(
+/// Hasil pembacaan toko beserta keanggotaan pemanggil dalam satu snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreReadOutcome {
+    Found {
+        store: Box<Store>,
+        membership: Box<StoreMembership>,
+    },
+    /// Pengguna ada, tetapi tidak terdaftar di `store_members` untuk toko ini.
+    NotMember,
+    /// Akun pengguna tidak ada atau sudah dinonaktifkan.
+    InactiveUser,
+    /// Baris keanggotaan ada tetapi data toko tidak ditemukan (data tidak konsisten).
+    StoreMissing,
+}
+
+/// Hasil mutasi toko yang sudah diotorisasi secara atomik.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreUpdateOutcome {
+    Updated(Store),
+    RoleDenied,
+    NotMember,
+    InactiveUser,
+    StoreMissing,
+}
+
+/// Kontrak repository akses toko; `store_members` adalah satu-satunya sumber
+/// otoritatif keanggotaan/role toko.
+pub trait StoreAccessRepository: Send + Sync {
+    /// Baca toko + keanggotaan pemanggil dalam satu query/transaksi.
+    fn get_store_for_member(
         &self,
         user_id: &str,
         store_id: &str,
-    ) -> StoreRepositoryFuture<'_, Option<StoreMembership>>;
+    ) -> StoreRepositoryFuture<'_, StoreReadOutcome>;
+
+    /// Ubah nama toko hanya jika keanggotaan dan role yang diizinkan masih
+    /// berlaku pada transaksi yang sama dengan UPDATE.
+    fn update_store_name_for_roles(
+        &self,
+        user_id: &str,
+        store_id: &str,
+        name: &str,
+        allowed_roles: &'static [StoreRole],
+    ) -> StoreRepositoryFuture<'_, StoreUpdateOutcome>;
 }
 
-/// Kontrak repository data toko untuk endpoint terotorisasi.
-pub trait StoreRepository: Send + Sync {
-    fn find_by_id(&self, store_id: &str) -> StoreRepositoryFuture<'_, Option<Store>>;
-
-    fn update_name(&self, store_id: &str, name: &str) -> StoreRepositoryFuture<'_, Option<Store>>;
-}
-
-/// Repository in-memory untuk `AppState::new` (test non-database/legacy).
 #[derive(Default)]
-pub struct InMemoryStoreMembershipRepository {
-    memberships: Mutex<HashMap<(String, String), StoreMembership>>,
+struct InMemoryState {
+    memberships: HashMap<(String, String), StoreMembership>,
+    stores: HashMap<String, Store>,
+    inactive_users: HashSet<String>,
 }
 
-impl InMemoryStoreMembershipRepository {
+/// Repository in-memory atomik untuk `AppState::new` (test non-database/legacy).
+#[derive(Default)]
+pub struct InMemoryStoreAccessRepository {
+    state: Mutex<InMemoryState>,
+}
+
+impl InMemoryStoreAccessRepository {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn insert(&self, membership: StoreMembership) {
-        self.lock().insert(
+    pub fn insert_store(&self, store: Store) {
+        self.lock().stores.insert(store.id.clone(), store);
+    }
+
+    pub fn insert_membership(&self, membership: StoreMembership) {
+        self.lock().memberships.insert(
             (membership.user_id.clone(), membership.store_id.clone()),
             membership,
         );
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<(String, String), StoreMembership>> {
-        match self.memberships.lock() {
+    pub fn set_user_inactive(&self, user_id: &str) {
+        self.lock().inactive_users.insert(user_id.to_owned());
+    }
+
+    fn lock(&self) -> MutexGuard<'_, InMemoryState> {
+        match self.state.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
 }
 
-impl StoreMembershipRepository for InMemoryStoreMembershipRepository {
-    fn find_membership(
+impl StoreAccessRepository for InMemoryStoreAccessRepository {
+    fn get_store_for_member(
         &self,
         user_id: &str,
         store_id: &str,
-    ) -> StoreRepositoryFuture<'_, Option<StoreMembership>> {
+    ) -> StoreRepositoryFuture<'_, StoreReadOutcome> {
         let key = (user_id.to_owned(), store_id.to_owned());
-        Box::pin(async move { Ok(self.lock().get(&key).cloned()) })
-    }
-}
-
-/// Repository toko in-memory untuk `AppState::new` (test non-database/legacy).
-#[derive(Default)]
-pub struct InMemoryStoreRepository {
-    stores: Mutex<HashMap<String, Store>>,
-}
-
-impl InMemoryStoreRepository {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn insert(&self, store: Store) {
-        self.lock().insert(store.id.clone(), store);
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Store>> {
-        match self.stores.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-}
-
-impl StoreRepository for InMemoryStoreRepository {
-    fn find_by_id(&self, store_id: &str) -> StoreRepositoryFuture<'_, Option<Store>> {
-        let store_id = store_id.to_owned();
-        Box::pin(async move { Ok(self.lock().get(&store_id).cloned()) })
+        Box::pin(async move {
+            let state = self.lock();
+            if state.inactive_users.contains(&key.0) {
+                return Ok(StoreReadOutcome::InactiveUser);
+            }
+            let Some(membership) = state.memberships.get(&key) else {
+                return Ok(StoreReadOutcome::NotMember);
+            };
+            let Some(store) = state.stores.get(&key.1) else {
+                return Ok(StoreReadOutcome::StoreMissing);
+            };
+            Ok(StoreReadOutcome::Found {
+                store: Box::new(store.clone()),
+                membership: Box::new(membership.clone()),
+            })
+        })
     }
 
-    fn update_name(&self, store_id: &str, name: &str) -> StoreRepositoryFuture<'_, Option<Store>> {
-        let store_id = store_id.to_owned();
+    fn update_store_name_for_roles(
+        &self,
+        user_id: &str,
+        store_id: &str,
+        name: &str,
+        allowed_roles: &'static [StoreRole],
+    ) -> StoreRepositoryFuture<'_, StoreUpdateOutcome> {
+        let key = (user_id.to_owned(), store_id.to_owned());
         let name = name.to_owned();
         Box::pin(async move {
-            let mut stores = self.lock();
-            let Some(store) = stores.get_mut(&store_id) else {
-                return Ok(None);
+            let mut state = self.lock();
+            if state.inactive_users.contains(&key.0) {
+                return Ok(StoreUpdateOutcome::InactiveUser);
+            }
+            let Some(membership) = state.memberships.get(&key) else {
+                return Ok(StoreUpdateOutcome::NotMember);
+            };
+            if !allowed_roles.contains(&membership.role) {
+                return Ok(StoreUpdateOutcome::RoleDenied);
+            }
+            let Some(store) = state.stores.get_mut(&key.1) else {
+                return Ok(StoreUpdateOutcome::StoreMissing);
             };
             store.name = name;
-            Ok(Some(store.clone()))
+            Ok(StoreUpdateOutcome::Updated(store.clone()))
         })
     }
 }
@@ -131,6 +180,17 @@ pub fn in_memory_membership(user_id: &str, store_id: &str, role: StoreRole) -> S
         user_id: user_id.to_owned(),
         store_id: store_id.to_owned(),
         role,
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00Z".to_owned(),
+    }
+}
+
+/// Fixture toko in-memory untuk unit test (bukan untuk produksi).
+pub fn in_memory_store(id: &str, name: &str) -> Store {
+    Store {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        category_id: 1,
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
     }

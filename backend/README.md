@@ -121,11 +121,13 @@ Test `tests/axum_postgres_auth.rs` mencakup alur register/login/refresh/logout, 
 CRUD admin, JWT kedaluwarsa, dan rotasi refresh konkuren. Bila `TEST_DATABASE_URL` atau
 `TEST_DATABASE_SSL_ROOT_CERT` tidak di-set, test database dilewati.
 
-Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07) memakai
+Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
 database test bermigrasi yang sama dengan TLS + CA root. Test mencakup AuthN/platform AuthZ,
-rate limit `register`/`login`/`refresh` (termasuk tanpa efek samping DB), serta otorisasi toko
+rate limit `register`/`login`/`refresh` (termasuk tanpa efek samping DB), otorisasi toko
 berbasis `store_members` (owner/staff, non-anggota, lintas toko, admin platform tanpa membership,
-manipulasi `storeId`) lewat endpoint `/api/v1/stores/{storeId}`:
+manipulasi `storeId`) lewat endpoint `/api/v1/stores/{storeId}`, serta konsistensi authorization
+atomik pada operasi konkuren (revocation membership, perubahan role, dan deaktivasi akun vs
+`PATCH` dengan transaksi PostgreSQL terpisah):
 
 ```sh
 cd backend

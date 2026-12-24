@@ -512,6 +512,14 @@ Request: `{ "name": "..." }` (trim, 1–120 karakter). Field asing (`storeId`, `
 - AuthN (JWT HS256, signature, expiration, klaim `role` vs `platform_role`, akun nonaktif), Platform AuthZ (`/users` hanya admin), rate limiter (`register`/`login`/`refresh` → `429` + `Retry-After` tanpa efek samping DB), dan CORS dev/production diaudit tanpa bug; cakupan test ditambah di `backend/tests/axum_store_security.rs` (PostgreSQL nyata, TLS).
 - Perubahan membership/role di `store_members` langsung memengaruhi request berikutnya tanpa perlu token baru; token JWT tetap stateless dan hanya membawa identitas + platform role.
 
+### Hardening authorization atomik (AXUM-08)
+- **Audit:** satu-satunya permukaan store-scoped di router Axum adalah `GET/PATCH /api/v1/stores/{storeId}`. Sebelum AXUM-08, `authorize_store_member` membaca `store_members` lalu query `stores` dijalankan terpisah (dan `PATCH` melakukan `UPDATE` terpisah), sehingga membership yang dicabut/diturunkan di antara cek dan operasi masih dapat disusupi mutasi (TOCTOU). Pengecekan `is_active` hanya ada di extractor `AuthenticatedUser`. Endpoint bisnis legacy di server sinkron memakai token sesi opaque yang terikat `store_id` dan belum memakai `store_members`; tidak diubah dan berada di luar scope AXUM-08.
+- **Implementasi:** `StoreAccessRepository` (PostgreSQL + in-memory parity) menjadi jalur tunggal otorisasi toko.
+  - `GET`: satu query `users LEFT JOIN store_members LEFT JOIN stores` sehingga status akun, keanggotaan/role, dan data toko dibaca dari snapshot yang sama. Akun nonaktif → `401`, bukan anggota → `403`, data toko hilang → `404`.
+  - `PATCH`: transaksi PostgreSQL dengan urutan lock tetap `users` (`SELECT is_active ... FOR SHARE`) → `store_members` (`SELECT ... FOR UPDATE`) → `stores` (`UPDATE ... RETURNING`). Role diperiksa terhadap matriks izin (`owner` untuk manage; `owner`/`staff` untuk view) di dalam transaksi; transaksi hanya commit setelah `UPDATE` sukses. Penolakan otorisasi mengembalikan `401`/`403` tanpa mutasi database.
+- **Semantik konkurensi:** revocation/role change yang commit sebelum mutasi memperoleh lock akan membuat mutasi ditolak (`403`); jika mutasi memperoleh lock lebih dulu, mutasi selesai dan commit sebelum revocation/role change berlaku. Deaktivasi akun yang commit lebih dulu membuat mutasi ditolak `401` meskipun extractor sempat membaca user aktif. Kontrak request/response tidak berubah.
+- **Test:** `backend/tests/axum_store_security.rs` mencakup skenario konkuren dengan transaksi/koneksi PostgreSQL terpisah: pencabutan membership vs `PATCH`, demosi/promosi role vs `PATCH`, dan deaktivasi akun vs `PATCH`; unauthorized tidak mengubah nama maupun `updated_at` toko.
+
 ---
 
 ## Di luar cakupan v1
