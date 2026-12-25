@@ -7,6 +7,7 @@ Skema PostgreSQL untuk backend TechLeague (`docs/api.md`). Target: PostgreSQL 13
 - `0002_seed_store_categories.sql` — seed 6 kategori toko sesuai `frontend/src/data/categories.ts`.
 - `0003_integrity_constraints.sql` — constraint/trigger integritas lintas-toko.
 - `0004_users_auth_and_store_members.sql` — AXUM-04: `users.platform_role` + `users.is_active`, `users.store_id` legacy jadi nullable, tabel `store_members` (`owner`/`staff`, unik `user_id`+`store_id`), backfill membership dari `users.store_id`/`users.role`, dan perbaikan FK `refresh_sessions.user_id` ke `users.id` baru bila tabel baseline Supabase itu ada.
+- `0006_financial_schema_foundation.sql` — FIN-01: tabel `financial_categories`, `financial_accounts`, `financial_transactions`, `financial_cash_movements`, composite FK antar-store, unique partial index `order_completion`/reversal, trigger integritas dan `updated_at`.
 
 ## Menerapkan
 Cara disarankan (runner membungkus tiap migrasi + baris ledger `schema_migrations` dalam satu transaksi):
@@ -22,6 +23,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0001_init_schema.s
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0002_seed_store_categories.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0003_integrity_constraints.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0004_users_auth_and_store_members.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0006_financial_schema_foundation.sql
 ```
 
 Di dalam transaksi (`BEGIN`/`COMMIT`) per file; jika gagal, tidak ada yang tersimpan sebagian. Runner membuang statement kontrol transaksi tingkat atas dari skrip agar DDL dan pencatatan ledger commit/rollback bersama, jadi jangan menaruh `COMMIT` di tengah skrip atau DDL non-transaksional (mis. `CREATE INDEX CONCURRENTLY`).
