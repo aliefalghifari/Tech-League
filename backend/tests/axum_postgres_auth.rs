@@ -1,10 +1,11 @@
 //! Integration test AXUM-06: auth & user management persisten di PostgreSQL.
 //!
-//! Aktif hanya bila `TEST_DATABASE_URL` dan `TEST_DATABASE_SSL_ROOT_CERT` di-set
-//! dan database sudah dimigrasi (termasuk `0005_refresh_sessions.sql`).
+//! Aktif bila `TEST_DATABASE_URL` dan `TEST_DATABASE_SSL_ROOT_CERT` di-set
+//! (wajib pada CI) dan database sudah dimigrasi (termasuk `0005_refresh_sessions.sql`).
+
+mod common;
 
 use std::collections::HashMap;
-use std::env;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, mpsc};
@@ -22,13 +23,6 @@ use tech_league_backend::users::PlatformRole;
 
 const JWT_SECRET: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "kata-sandi-kuat-06";
-
-fn env_non_empty(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
 
 fn unique_prefix(tag: &str) -> String {
     let nanos = SystemTime::now()
@@ -234,13 +228,15 @@ fn assert_no_secret_leak(reply: &Reply) {
 }
 
 async fn setup() -> Option<(TestServer, Arc<SqlxPool>, String)> {
-    let database_url = env_non_empty("TEST_DATABASE_URL")?;
-    let cert_path = env_non_empty("TEST_DATABASE_SSL_ROOT_CERT")?;
+    let (database_url, cert_path) = common::optional_test_database_tls("axum_postgres_auth")?;
     if database_url
         .to_ascii_lowercase()
         .contains("sslmode=disable")
     {
-        eprintln!("dilewati: TEST_DATABASE_URL memakai sslmode=disable (SQLx wajib TLS)");
+        common::skip_unless_database_required(
+            "axum_postgres_auth",
+            "TEST_DATABASE_URL memakai sslmode=disable (SQLx wajib TLS)",
+        );
         return None;
     }
 
@@ -320,7 +316,6 @@ async fn cleanup_user(pool: &SqlxPool, email: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn register_login_refresh_logout_flow_uses_postgresql() {
     let Some((server, pool, prefix)) = setup().await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let email = format!("{prefix}@example.com");
@@ -510,7 +505,6 @@ async fn register_login_refresh_logout_flow_uses_postgresql() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inactive_account_cannot_login_or_refresh() {
     let Some((server, pool, prefix)) = setup().await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let email = format!("{prefix}@example.com");
@@ -553,7 +547,6 @@ async fn inactive_account_cannot_login_or_refresh() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_crud_uses_postgresql() {
     let Some((server, pool, prefix)) = setup().await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let admin_email = format!("{prefix}-admin@example.com");
@@ -659,7 +652,6 @@ async fn admin_crud_uses_postgresql() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_refresh_allows_only_one_rotation() {
     let Some((server, pool, prefix)) = setup().await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let email = format!("{prefix}@example.com");

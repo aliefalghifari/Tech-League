@@ -1,7 +1,11 @@
-//! Integration test FIN-01: schema finansial (`0006_financial_schema_foundation.sql`).
+//! Integration test FIN-01/FIN-01A: schema finansial (`0006_financial_schema_foundation.sql`
+//! dan `0007_financial_void_cash_movement_guard.sql`).
 //!
-//! Dilewati bila `TEST_DATABASE_URL` tidak di-set. Semua data uji dibuat di dalam
-//! transaksi yang di-rollback agar database test tidak terkotori.
+//! Dilewati di lokal bila `TEST_DATABASE_URL` tidak di-set; pada CI/wajib test
+//! database env tersebut wajib tersedia. Semua data uji dibuat di dalam transaksi
+//! yang di-rollback agar database test tidak terkotori.
+
+mod common;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,7 +15,7 @@ use postgres::{Client, Transaction};
 use tech_league_backend::db;
 
 fn connect() -> Option<Client> {
-    let database_url = std::env::var("TEST_DATABASE_URL").ok()?;
+    let database_url = common::optional_test_database_url("migration_fin01")?;
     Some(db::connect(&database_url).expect("koneksi ke PostgreSQL test harus berhasil"))
 }
 
@@ -318,23 +322,27 @@ fn expect_raw_execute_error(
 #[test]
 fn financial_schema_tables_columns_and_indexes_exist() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
 
-    let migration_applied: bool = client
-        .query_one(
-            "SELECT EXISTS (
-                SELECT 1 FROM schema_migrations WHERE version = $1
-            )",
-            &[&"0006_financial_schema_foundation.sql"],
-        )
-        .expect("cek ledger migrasi")
-        .get(0);
-    assert!(
-        migration_applied,
-        "0006 harus tercatat di schema_migrations"
-    );
+    for version in [
+        "0006_financial_schema_foundation.sql",
+        "0007_financial_void_cash_movement_guard.sql",
+    ] {
+        let migration_applied: bool = client
+            .query_one(
+                "SELECT EXISTS (
+                    SELECT 1 FROM schema_migrations WHERE version = $1
+                )",
+                &[&version],
+            )
+            .expect("cek ledger migrasi")
+            .get(0);
+        assert!(
+            migration_applied,
+            "{version} harus tercatat di schema_migrations"
+        );
+    }
 
     for table in [
         "financial_categories",
@@ -456,7 +464,6 @@ fn financial_schema_tables_columns_and_indexes_exist() {
 #[test]
 fn valid_income_and_expense_transactions_insert() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
     let mut tx = client.transaction().expect("mulai transaksi");
@@ -536,7 +543,6 @@ fn valid_income_and_expense_transactions_insert() {
 #[test]
 fn invalid_amounts_and_classifications_are_rejected() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
     let mut tx = client.transaction().expect("mulai transaksi");
@@ -722,7 +728,6 @@ fn invalid_amounts_and_classifications_are_rejected() {
 #[test]
 fn cross_store_relations_and_non_member_actors_are_rejected() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
     let mut tx = client.transaction().expect("mulai transaksi");
@@ -915,7 +920,6 @@ fn cross_store_relations_and_non_member_actors_are_rejected() {
 #[test]
 fn order_completion_is_unique_per_order_and_source_rules_hold() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
     let mut tx = client.transaction().expect("mulai transaksi");
@@ -1029,7 +1033,6 @@ fn order_completion_is_unique_per_order_and_source_rules_hold() {
 #[test]
 fn cash_movements_support_partial_payments_and_reversal_rules() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
     let mut tx = client.transaction().expect("mulai transaksi");
@@ -1313,7 +1316,6 @@ fn cash_movements_support_partial_payments_and_reversal_rules() {
 #[test]
 fn void_transaction_requires_consistent_cancellation_fields() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
     let mut tx = client.transaction().expect("mulai transaksi");
@@ -1381,6 +1383,111 @@ fn void_transaction_requires_consistent_cancellation_fields() {
         &SqlState::FOREIGN_KEY_VIOLATION,
         "UPDATE financial_transactions SET voided_by = $2::text::uuid WHERE id = $1::text::uuid",
         &[&transaction_id, &fx.owner_b],
+    );
+
+    tx.rollback().expect("rollback fixture");
+}
+
+#[test]
+fn void_transaction_rejects_new_cash_movements() {
+    let Some(mut client) = connect() else {
+        return;
+    };
+    let mut tx = client.transaction().expect("mulai transaksi");
+    let fx = fixture(&mut tx, "void-cash-guard");
+
+    let transaction_id = insert_manual_transaction(
+        &mut tx,
+        &fx.store_a,
+        &fx.income_category_a,
+        "income",
+        None,
+        &fx.owner_a,
+        100_000,
+    )
+    .expect("transaksi income posted valid");
+    let historical_movement = insert_cash_movement(
+        &mut tx,
+        &CashMovement {
+            store_id: &fx.store_a,
+            transaction_id: &transaction_id,
+            account_id: &fx.account_a,
+            created_by: &fx.owner_a,
+            direction: "inflow",
+            amount: 40_000,
+            reversal_of_id: None,
+        },
+    )
+    .expect("cash movement historis sebelum void");
+
+    tx.execute(
+        "UPDATE financial_transactions
+         SET status = 'void', voided_at = now(), voided_by = $2::text::uuid,
+             void_reason = 'Salah input'
+         WHERE id = $1::text::uuid",
+        &[&transaction_id, &fx.owner_a],
+    )
+    .expect("void transaksi valid");
+
+    expect_sql_error(
+        &mut tx,
+        "cash movement baru pada transaksi void",
+        &SqlState::CHECK_VIOLATION,
+        |tx| {
+            insert_cash_movement(
+                tx,
+                &CashMovement {
+                    store_id: &fx.store_a,
+                    transaction_id: &transaction_id,
+                    account_id: &fx.account_a,
+                    created_by: &fx.owner_a,
+                    direction: "inflow",
+                    amount: 10_000,
+                    reversal_of_id: None,
+                },
+            )
+        },
+    );
+    expect_sql_error(
+        &mut tx,
+        "reversal movement historis pada transaksi void",
+        &SqlState::CHECK_VIOLATION,
+        |tx| {
+            insert_cash_movement(
+                tx,
+                &CashMovement {
+                    store_id: &fx.store_a,
+                    transaction_id: &transaction_id,
+                    account_id: &fx.account_a,
+                    created_by: &fx.owner_a,
+                    direction: "outflow",
+                    amount: 40_000,
+                    reversal_of_id: Some(&historical_movement),
+                },
+            )
+        },
+    );
+
+    let historical_row = tx
+        .query_one(
+            "SELECT direction, amount FROM financial_cash_movements WHERE id = $1::text::uuid",
+            &[&historical_movement],
+        )
+        .expect("movement historis tetap ada");
+    let (direction, amount): (String, i64) = (historical_row.get(0), historical_row.get(1));
+    assert_eq!(direction, "inflow");
+    assert_eq!(amount, 40_000);
+    let movement_count: i64 = tx
+        .query_one(
+            "SELECT count(*)::bigint FROM financial_cash_movements
+             WHERE transaction_id = $1::text::uuid",
+            &[&transaction_id],
+        )
+        .expect("hitung movement transaksi void")
+        .get(0);
+    assert_eq!(
+        movement_count, 1,
+        "transaksi void tidak boleh menerima movement baru"
     );
 
     tx.rollback().expect("rollback fixture");

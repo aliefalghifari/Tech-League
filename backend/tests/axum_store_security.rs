@@ -2,11 +2,12 @@
 //! isolasi akses antartoko berbasis `store_members`, dan konsistensi
 //! authorization atomik pada operasi konkuren di PostgreSQL nyata.
 //!
-//! Aktif hanya bila `TEST_DATABASE_URL` dan `TEST_DATABASE_SSL_ROOT_CERT` di-set
-//! dan database sudah dimigrasi (0001–0005).
+//! Aktif bila `TEST_DATABASE_URL` dan `TEST_DATABASE_SSL_ROOT_CERT` di-set
+//! (wajib pada CI) dan database sudah dimigrasi (0001–0007).
+
+mod common;
 
 use std::collections::HashMap;
-use std::env;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, mpsc};
@@ -24,13 +25,6 @@ use tech_league_backend::users::PlatformRole;
 
 const JWT_SECRET: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "kata-sandi-kuat-07";
-
-fn env_non_empty(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
 
 fn unique_prefix(tag: &str) -> String {
     let nanos = SystemTime::now()
@@ -245,13 +239,15 @@ fn cookie_token(cookie: &str) -> String {
 }
 
 async fn setup(rate_limit_max: usize) -> Option<(TestServer, Arc<SqlxPool>, String)> {
-    let database_url = env_non_empty("TEST_DATABASE_URL")?;
-    let cert_path = env_non_empty("TEST_DATABASE_SSL_ROOT_CERT")?;
+    let (database_url, cert_path) = common::optional_test_database_tls("axum_store_security")?;
     if database_url
         .to_ascii_lowercase()
         .contains("sslmode=disable")
     {
-        eprintln!("dilewati: TEST_DATABASE_URL memakai sslmode=disable (SQLx wajib TLS)");
+        common::skip_unless_database_required(
+            "axum_store_security",
+            "TEST_DATABASE_URL memakai sslmode=disable (SQLx wajib TLS)",
+        );
         return None;
     }
 
@@ -445,7 +441,6 @@ async fn cleanup(pool: &SqlxPool, prefix: &str, stores: &[String]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authn_and_platform_authorization_hold_in_postgresql() {
     let Some((server, pool, prefix)) = setup(1000).await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let password_hash = hash_password(PASSWORD).expect("hash password uji");
@@ -661,7 +656,6 @@ async fn authn_and_platform_authorization_hold_in_postgresql() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn store_membership_isolation_and_roles_use_postgresql() {
     let Some((server, pool, prefix)) = setup(1000).await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let password_hash = hash_password(PASSWORD).expect("hash password uji");
@@ -913,7 +907,6 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_membership_revocation_serializes_with_store_mutation() {
     let Some((server, pool, prefix)) = setup(1000).await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let password_hash = hash_password(PASSWORD).expect("hash password uji");
@@ -979,7 +972,6 @@ async fn concurrent_membership_revocation_serializes_with_store_mutation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_role_changes_serialize_with_store_mutation() {
     let Some((server, pool, prefix)) = setup(1000).await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let password_hash = hash_password(PASSWORD).expect("hash password uji");
@@ -1082,7 +1074,6 @@ async fn concurrent_role_changes_serialize_with_store_mutation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_deactivation_blocks_mutation_and_inactive_read_is_rejected() {
     let Some((server, pool, prefix)) = setup(1000).await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let password_hash = hash_password(PASSWORD).expect("hash password uji");
@@ -1171,7 +1162,6 @@ async fn concurrent_deactivation_blocks_mutation_and_inactive_read_is_rejected()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_rate_limit_blocks_register_login_refresh_without_side_effects() {
     let Some((server, pool, prefix)) = setup(2).await else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let email = format!("{prefix}-rate@example.com");

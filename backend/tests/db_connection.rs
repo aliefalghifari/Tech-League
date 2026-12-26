@@ -1,10 +1,11 @@
+mod common;
+
 use tech_league_backend::db;
 
 /// Dijalankan bila `TEST_DATABASE_URL` di-set ke database PostgreSQL yang sudah dimigrasi.
 #[test]
 fn connects_and_verifies_schema() {
-    let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
+    let Some(database_url) = common::optional_test_database_url("db_connection") else {
         return;
     };
 

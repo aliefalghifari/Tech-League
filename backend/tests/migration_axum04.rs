@@ -1,11 +1,14 @@
 //! Verifikasi katalog skema AXUM-04 pada database yang sudah dimigrasi.
-//! Dilewati bila `TEST_DATABASE_URL` tidak di-set.
+//! Dilewati di lokal bila `TEST_DATABASE_URL` tidak di-set; pada CI/wajib test
+//! database env tersebut wajib tersedia.
+
+mod common;
 
 use postgres::Client;
 use tech_league_backend::db;
 
 fn connect() -> Option<Client> {
-    let database_url = std::env::var("TEST_DATABASE_URL").ok()?;
+    let database_url = common::optional_test_database_url("migration_axum04")?;
     Some(db::connect(&database_url).expect("koneksi ke PostgreSQL test harus berhasil"))
 }
 
@@ -38,7 +41,6 @@ fn column(client: &mut Client, table: &str, name: &str) -> (String, String, Opti
 #[test]
 fn users_has_platform_role_and_account_columns() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
 
@@ -84,7 +86,6 @@ fn users_has_platform_role_and_account_columns() {
 #[test]
 fn store_members_has_fk_unique_and_role_check() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
 
@@ -125,7 +126,6 @@ fn store_members_has_fk_unique_and_role_check() {
 #[test]
 fn migrations_ledger_and_refresh_sessions_fk_are_aligned() {
     let Some(mut client) = connect() else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
         return;
     };
 

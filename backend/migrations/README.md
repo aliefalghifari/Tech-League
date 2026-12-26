@@ -7,23 +7,50 @@ Skema PostgreSQL untuk backend TechLeague (`docs/api.md`). Target: PostgreSQL 13
 - `0002_seed_store_categories.sql` — seed 6 kategori toko sesuai `frontend/src/data/categories.ts`.
 - `0003_integrity_constraints.sql` — constraint/trigger integritas lintas-toko.
 - `0004_users_auth_and_store_members.sql` — AXUM-04: `users.platform_role` + `users.is_active`, `users.store_id` legacy jadi nullable, tabel `store_members` (`owner`/`staff`, unik `user_id`+`store_id`), backfill membership dari `users.store_id`/`users.role`, dan perbaikan FK `refresh_sessions.user_id` ke `users.id` baru bila tabel baseline Supabase itu ada.
+- `0005_refresh_sessions.sql` — AXUM-06: tabel `refresh_sessions` untuk refresh token opaque (hash SHA-256, rotasi, expiry, dan pencabutan).
 - `0006_financial_schema_foundation.sql` — FIN-01: tabel `financial_categories`, `financial_accounts`, `financial_transactions`, `financial_cash_movements`, composite FK antar-store, unique partial index `order_completion`/reversal, trigger integritas dan `updated_at`.
+- `0007_financial_void_cash_movement_guard.sql` — FIN-01A: memperbarui trigger `financial_cash_movements_integrity` agar cash movement baru hanya boleh dibuat untuk transaksi berstatus `posted` (transaksi `void` ditolak) tanpa mengubah aturan reversal historis.
 
 ## Menerapkan
-Cara disarankan (runner membungkus tiap migrasi + baris ledger `schema_migrations` dalam satu transaksi):
+Cara disarankan (runner membungkus tiap migrasi + baris ledger `schema_migrations` dalam satu transaksi, melewati versi yang sudah tercatat di ledger, dan memverifikasi checksum file lama):
 
 ```sh
 cd backend && cargo run --bin migrate
 ```
 
-Alternatif manual via `psql` berurutan dari root proyek:
+Alternatif manual via `psql` hanya untuk database kosong atau bila runner tidak tersedia. Jalur ini harus mencatat ledger `schema_migrations` yang sama agar konsisten dengan runner; jangan mencampur database yang sudah dimigrasi manual dengan runner tanpa ledger tersebut. Dari `backend/`:
 
 ```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0001_init_schema.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0002_seed_store_categories.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0003_integrity_constraints.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0004_users_auth_and_store_members.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/0006_financial_schema_foundation.sql
+export DATABASE_URL='postgres://user:pass@host:5432/db'
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     text PRIMARY KEY,
+    checksum    text NOT NULL,
+    applied_at  timestamptz NOT NULL DEFAULT now()
+);
+SQL
+
+for file in \
+    migrations/0001_init_schema.sql \
+    migrations/0002_seed_store_categories.sql \
+    migrations/0003_integrity_constraints.sql \
+    migrations/0004_users_auth_and_store_members.sql \
+    migrations/0005_refresh_sessions.sql \
+    migrations/0006_financial_schema_foundation.sql \
+    migrations/0007_financial_void_cash_movement_guard.sql
+do
+    version="$(basename "$file")"
+    applied="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc \
+        "SELECT 1 FROM schema_migrations WHERE version = '$version'")"
+    if [ "$applied" = "1" ]; then
+        echo "lewati $version (sudah tercatat di schema_migrations)"
+        continue
+    fi
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
+    checksum="$(sha256sum "$file" | awk '{print $1}')"
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c \
+        "INSERT INTO schema_migrations (version, checksum) VALUES ('$version', '$checksum') ON CONFLICT (version) DO NOTHING"
+done
 ```
 
 Di dalam transaksi (`BEGIN`/`COMMIT`) per file; jika gagal, tidak ada yang tersimpan sebagian. Runner membuang statement kontrol transaksi tingkat atas dari skrip agar DDL dan pencatatan ledger commit/rollback bersama, jadi jangan menaruh `COMMIT` di tengah skrip atau DDL non-transaksional (mis. `CREATE INDEX CONCURRENTLY`).
@@ -45,15 +72,15 @@ ALTER TABLE public.users_supabase_legacy
 COMMIT;
 ```
 
-3. Jalankan `cargo run --bin migrate` dari `backend/` dengan `DATABASE_URL` Supabase Session Pooler (port 5432). Runner menerapkan `0001`–`0004`; `0004` mengarahkan ulang FK `refresh_sessions.user_id` ke `users.id` baru.
+3. Jalankan `cargo run --bin migrate` dari `backend/` dengan `DATABASE_URL` Supabase Session Pooler (port 5432). Runner menerapkan seluruh migrasi yang belum tercatat (saat ini `0001`–`0007`); `0004` mengarahkan ulang FK `refresh_sessions.user_id` ke `users.id` baru.
 4. Jangan menghapus `users_supabase_legacy` tanpa persetujuan; tabel legacy (`users.role`, `users.store_id`) dipertahankan untuk kompatibilitas.
 
 Catatan TLS: Session Pooler memakai rantai sertifikat **Supabase Root 2021 CA** yang tidak ada di trust store OS, sehingga koneksi `postgres`/native-tls gagal verifikasi bila `DATABASE_SSL_ROOT_CERT` kosong. Isi env tersebut dengan file CA root Supabase (tetap ke host/port Session Pooler dari `DATABASE_URL`).
 
-Database baru/kosong tidak memerlukan langkah rename ini. Database legacy repo (13 tabel, `users` dengan `full_name`/`store_id`) cukup menjalankan runner untuk menerapkan `0004`.
+Database baru/kosong tidak memerlukan langkah rename ini. Database legacy repo (13 tabel, `users` dengan `full_name`/`store_id`) cukup menjalankan runner untuk menerapkan migrasi yang belum tercatat (`0004` sampai versi terbaru, saat ini `0007`).
 
 ## Aturan
-- File migrasi yang sudah diterapkan **jangan diubah**. Perubahan skema = file baru bernomor urut (`0004_...sql`).
+- File migrasi yang sudah diterapkan **jangan diubah**. Perubahan skema = file baru bernomor urut berikutnya setelah versi terbaru (saat ini `0008_...sql`).
 - Semua perubahan skema lewat migrasi SQL; tidak ada ORM.
 - Waktu disimpan sebagai `timestamptz`; uang sebagai `bigint` rupiah (tanpa desimal); ID sebagai `uuid` (`gen_random_uuid()`).
 - `users.platform_role` hanya `user`/`admin`; store role (`owner`/`staff`) hanya di `store_members`.

@@ -1,8 +1,10 @@
 //! Integration test AXUM-05: pool SQLx + TLS wajib.
 //!
 //! Test yang membutuhkan database aktif hanya berjalan bila `TEST_DATABASE_URL`
-//! dan `TEST_DATABASE_SSL_ROOT_CERT` di-set. Test error konfigurasi TLS berjalan
-//! tanpa database.
+//! dan `TEST_DATABASE_SSL_ROOT_CERT` di-set (wajib pada CI). Test error
+//! konfigurasi TLS berjalan tanpa database.
+
+mod common;
 
 use std::env;
 use std::fs;
@@ -34,17 +36,8 @@ awgG
 -----END CERTIFICATE-----
 ";
 
-fn env_non_empty(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
 fn test_database() -> Option<(String, String)> {
-    let url = env_non_empty("TEST_DATABASE_URL")?;
-    let cert = env_non_empty("TEST_DATABASE_SSL_ROOT_CERT")?;
-    Some((url, cert))
+    common::optional_test_database_tls("sqlx_pool")
 }
 
 fn url_password(url: &str) -> Option<String> {
@@ -82,7 +75,6 @@ fn temp_cert_path(suffix: &str) -> PathBuf {
 #[tokio::test]
 async fn pool_connects_and_health_check_runs_select_1() {
     let Some((database_url, cert_path)) = test_database() else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     let config = SqlxPoolConfig::new(database_url, 2, Duration::from_secs(5), cert_path);
@@ -98,7 +90,6 @@ async fn pool_connects_and_health_check_runs_select_1() {
 #[tokio::test]
 async fn pool_reports_acquire_timeout() {
     let Some((database_url, cert_path)) = test_database() else {
-        eprintln!("dilewati: TEST_DATABASE_URL dan TEST_DATABASE_SSL_ROOT_CERT harus di-set");
         return;
     };
     // Cukup longgar untuk koneksi awal TLS ke database remote, tetapi tetap
@@ -122,15 +113,17 @@ async fn pool_reports_acquire_timeout() {
 
 #[tokio::test]
 async fn pool_rejects_untrusted_server_certificate() {
-    let Some(database_url) = env_non_empty("TEST_DATABASE_URL") else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
+    let Some(database_url) = common::optional_test_database_url("sqlx_pool") else {
         return;
     };
     if database_url
         .to_ascii_lowercase()
         .contains("sslmode=disable")
     {
-        eprintln!("dilewati: TEST_DATABASE_URL memakai sslmode=disable (wajib TLS untuk SQLx)");
+        common::skip_unless_database_required(
+            "sqlx_pool::pool_rejects_untrusted_server_certificate",
+            "TEST_DATABASE_URL memakai sslmode=disable (wajib TLS untuk SQLx)",
+        );
         return;
     }
     let cert_path = temp_cert_path("untrusted");

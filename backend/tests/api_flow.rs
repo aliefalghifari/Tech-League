@@ -1,3 +1,5 @@
+mod common;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -67,8 +69,7 @@ fn expect_status(response: (u16, Value), expected: u16, label: &str) -> Value {
 /// Alur end-to-end seluruh kelompok endpoint; hanya jalan bila `TEST_DATABASE_URL` di-set.
 #[test]
 fn full_api_flow_with_database() {
-    let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
+    let Some(database_url) = common::optional_test_database_url("api_flow") else {
         return;
     };
     let addr = start_server(&database_url);

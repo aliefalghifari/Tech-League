@@ -119,7 +119,9 @@ cargo test --offline --test axum_postgres_auth
 
 Test `tests/axum_postgres_auth.rs` mencakup alur register/login/refresh/logout, akun nonaktif,
 CRUD admin, JWT kedaluwarsa, dan rotasi refresh konkuren. Bila `TEST_DATABASE_URL` atau
-`TEST_DATABASE_SSL_ROOT_CERT` tidak di-set, test database dilewati.
+`TEST_DATABASE_SSL_ROOT_CERT` tidak di-set, test database dilewati di lokal; pada CI
+(`CI=true`/`GITHUB_ACTIONS`/`GITLAB_CI`) atau `REQUIRE_TEST_DATABASE=1`, test database wajib
+berjalan dan test gagal bila env tersebut tidak tersedia.
 
 Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
 database test bermigrasi yang sama dengan TLS + CA root. Test mencakup AuthN/platform AuthZ,

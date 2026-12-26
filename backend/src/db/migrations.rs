@@ -10,7 +10,7 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: [Migration; 6] = [
+pub const MIGRATIONS: [Migration; 7] = [
     Migration {
         version: "0001_init_schema.sql",
         sql: include_str!("../../migrations/0001_init_schema.sql"),
@@ -34,6 +34,10 @@ pub const MIGRATIONS: [Migration; 6] = [
     Migration {
         version: "0006_financial_schema_foundation.sql",
         sql: include_str!("../../migrations/0006_financial_schema_foundation.sql"),
+    },
+    Migration {
+        version: "0007_financial_void_cash_movement_guard.sql",
+        sql: include_str!("../../migrations/0007_financial_void_cash_movement_guard.sql"),
     },
 ];
 
@@ -404,6 +408,39 @@ fn skip_dollar_quoted(bytes: &[u8], start: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
+    fn database_tests_required() -> bool {
+        ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "REQUIRE_TEST_DATABASE"]
+            .into_iter()
+            .any(|name| {
+                std::env::var(name).ok().is_some_and(|value| {
+                    let normalized = value.trim().to_ascii_lowercase();
+                    !normalized.is_empty()
+                        && !matches!(normalized.as_str(), "0" | "false" | "no" | "off")
+                })
+            })
+    }
+
+    fn optional_test_database_url() -> Option<String> {
+        let value = std::env::var("TEST_DATABASE_URL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        match value {
+            Some(url) => Some(url),
+            None if database_tests_required() => panic!(
+                "migrations::tests: TEST_DATABASE_URL wajib di-set pada CI/wajib test database; \
+                 integration test PostgreSQL tidak boleh dilewati"
+            ),
+            None => {
+                eprintln!(
+                    "migrations::tests: dilewati karena TEST_DATABASE_URL tidak di-set \
+                     (lokal; set CI=true atau REQUIRE_TEST_DATABASE=1 untuk mewajibkan)"
+                );
+                None
+            }
+        }
+    }
+
     #[test]
     fn strips_top_level_transaction_control() {
         let sql = "-- catatan\nBEGIN;\nCREATE TABLE t (id int);\nCOMMIT;\n";
@@ -451,8 +488,7 @@ mod tests {
 
     #[test]
     fn failed_migration_rolls_back_schema_and_ledger() {
-        let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
-            eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
+        let Some(database_url) = optional_test_database_url() else {
             return;
         };
 

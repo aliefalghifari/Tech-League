@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -221,8 +223,7 @@ fn cors_preflight_allows_configured_origin_without_wildcard() {
 
 #[test]
 fn health_returns_ok_with_migrated_database() {
-    let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
-        eprintln!("dilewati: TEST_DATABASE_URL tidak di-set");
+    let Some(database_url) = common::optional_test_database_url("http_api") else {
         return;
     };
     let addr = start_server(&database_url);
