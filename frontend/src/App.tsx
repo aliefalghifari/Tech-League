@@ -33,6 +33,7 @@ import { APP_NAME, APP_SUFFIX, authCopy } from "./data/copy";
 import { getApiErrorMessage } from "./lib/api";
 import { AuthProvider, useAuth } from "./lib/auth-context";
 import { register, signIn, signOut } from "./lib/auth";
+import LandingPage from "./pages/LandingPage";
 import s from "./App.module.css";
 
 const DashboardPage = lazy(() => import("./pages/BusinessPages").then((pages) => ({ default: pages.DashboardPage })));
@@ -608,14 +609,6 @@ function AuthRoute({ mode }: { mode: "login" | "register" }) {
   return <Auth mode={mode} />;
 }
 
-function HomeRedirect() {
-  const auth = useAuth();
-  if (auth.status === "loading") {
-    return <main className={s.authLoading} role="status">Memulihkan sesi...</main>;
-  }
-  return <Navigate to={auth.status === "authenticated" ? "/dashboard" : "/login"} replace />;
-}
-
 const navigation = [
   ["Dashboard", "/dashboard", Store],
   ["Performa Bisnis", "/performa-bisnis", ChartNoAxesColumn],
@@ -843,7 +836,7 @@ export default function App() {
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <AuthProvider>
         <Routes>
-          <Route path="/" element={<HomeRedirect />} />
+          <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<AuthRoute mode="login" />} />
           <Route path="/register" element={<AuthRoute mode="register" />} />
           <Route path="/lupa-password" element={<Forgot />} />
