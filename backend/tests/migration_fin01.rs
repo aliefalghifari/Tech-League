@@ -1,13 +1,16 @@
-//! Integration test FIN-01/FIN-01A: schema finansial (`0006_financial_schema_foundation.sql`
-//! dan `0007_financial_void_cash_movement_guard.sql`).
+//! Integration test FIN-01/FIN-01A/FIN-01B: schema finansial
+//! (`0006_financial_schema_foundation.sql`, `0007_financial_void_cash_movement_guard.sql`,
+//! dan `0008_financial_void_reversal_guard.sql`).
 //!
 //! Dilewati di lokal bila `TEST_DATABASE_URL` tidak di-set; pada CI/wajib test
-//! database env tersebut wajib tersedia. Semua data uji dibuat di dalam transaksi
-//! yang di-rollback agar database test tidak terkotori.
+//! database env tersebut wajib tersedia. Data uji biasa dibuat di dalam transaksi
+//! yang di-rollback; skenario konkuren memakai fixture yang di-commit lalu dibersihkan.
 
 mod common;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use postgres::error::SqlState;
 use postgres::types::ToSql;
@@ -270,6 +273,83 @@ fn fixture(tx: &mut Transaction<'_>, tag: &str) -> Fixture {
     }
 }
 
+fn committed_fixture(client: &mut Client, tag: &str) -> Fixture {
+    let mut tx = client.transaction().expect("mulai transaksi fixture");
+    let fx = fixture(&mut tx, tag);
+    tx.commit().expect("commit fixture");
+    fx
+}
+
+fn cleanup_committed_fixture(client: &mut Client, fx: &Fixture) {
+    let mut tx = client
+        .transaction()
+        .expect("mulai transaksi cleanup fixture");
+    for store_id in [&fx.store_a, &fx.store_b] {
+        for statement in [
+            "DELETE FROM financial_cash_movements WHERE store_id = $1::text::uuid",
+            "DELETE FROM financial_transactions WHERE store_id = $1::text::uuid",
+            "DELETE FROM financial_accounts WHERE store_id = $1::text::uuid",
+            "DELETE FROM financial_categories WHERE store_id = $1::text::uuid",
+            "DELETE FROM orders WHERE store_id = $1::text::uuid",
+            "DELETE FROM store_members WHERE store_id = $1::text::uuid",
+            "DELETE FROM users WHERE store_id = $1::text::uuid",
+        ] {
+            tx.execute(statement, &[store_id])
+                .unwrap_or_else(|err| panic!("gagal cleanup fixture `{statement}`: {err}"));
+        }
+        tx.execute("DELETE FROM stores WHERE id = $1::text::uuid", &[store_id])
+            .expect("bersihkan store fixture");
+    }
+    tx.commit().expect("commit cleanup fixture");
+}
+
+fn connect_worker(database_url: &str) -> Client {
+    let mut client = db::connect(database_url).expect("koneksi worker PostgreSQL test");
+    client
+        .batch_execute("SET statement_timeout = '15s'")
+        .expect("set statement timeout worker");
+    client
+}
+
+fn insert_committed_manual_transaction(
+    client: &mut Client,
+    store_id: &str,
+    category_id: &str,
+    transaction_type: &str,
+    expense_type: Option<&str>,
+    created_by: &str,
+    amount: i64,
+) -> String {
+    let mut tx = client
+        .transaction()
+        .expect("mulai transaksi insert transaksi uji");
+    let id = insert_manual_transaction(
+        &mut tx,
+        store_id,
+        category_id,
+        transaction_type,
+        expense_type,
+        created_by,
+        amount,
+    )
+    .expect("insert transaksi uji");
+    tx.commit().expect("commit transaksi uji");
+    id
+}
+
+fn void_committed_transaction(client: &mut Client, transaction_id: &str, voided_by: &str) {
+    let updated = client
+        .execute(
+            "UPDATE financial_transactions
+             SET status = 'void', voided_at = now(), voided_by = $2::text::uuid,
+                 void_reason = 'Salah input'
+             WHERE id = $1::text::uuid",
+            &[&transaction_id, &voided_by],
+        )
+        .expect("void transaksi uji");
+    assert_eq!(updated, 1, "void harus mengenai satu transaksi");
+}
+
 fn expect_sql_error<F>(tx: &mut Transaction<'_>, label: &str, expected: &SqlState, operation: F)
 where
     F: FnOnce(&mut Transaction<'_>) -> Result<String, postgres::Error>,
@@ -328,6 +408,7 @@ fn financial_schema_tables_columns_and_indexes_exist() {
     for version in [
         "0006_financial_schema_foundation.sql",
         "0007_financial_void_cash_movement_guard.sql",
+        "0008_financial_void_reversal_guard.sql",
     ] {
         let migration_applied: bool = client
             .query_one(
@@ -1142,6 +1223,25 @@ fn cash_movements_support_partial_payments_and_reversal_rules() {
     );
     expect_sql_error(
         &mut tx,
+        "reversal terhadap reversal",
+        &SqlState::CHECK_VIOLATION,
+        |tx| {
+            insert_cash_movement(
+                tx,
+                &CashMovement {
+                    store_id: &fx.store_a,
+                    transaction_id: &income_id,
+                    account_id: &fx.account_a,
+                    created_by: &fx.owner_a,
+                    direction: "inflow",
+                    amount: 40_000,
+                    reversal_of_id: Some(&reversal_id),
+                },
+            )
+        },
+    );
+    expect_sql_error(
+        &mut tx,
         "nominal reversal berbeda",
         &SqlState::CHECK_VIOLATION,
         |tx| {
@@ -1389,7 +1489,7 @@ fn void_transaction_requires_consistent_cancellation_fields() {
 }
 
 #[test]
-fn void_transaction_rejects_new_cash_movements() {
+fn void_transaction_rejects_normal_movements_but_allows_valid_reversal() {
     let Some(mut client) = connect() else {
         return;
     };
@@ -1448,10 +1548,71 @@ fn void_transaction_rejects_new_cash_movements() {
             )
         },
     );
+
+    let reversal_id = insert_cash_movement(
+        &mut tx,
+        &CashMovement {
+            store_id: &fx.store_a,
+            transaction_id: &transaction_id,
+            account_id: &fx.account_a,
+            created_by: &fx.owner_a,
+            direction: "outflow",
+            amount: 40_000,
+            reversal_of_id: Some(&historical_movement),
+        },
+    )
+    .expect("reversal valid pada transaksi void harus diterima");
+
+    let historical_row = tx
+        .query_one(
+            "SELECT direction, amount FROM financial_cash_movements WHERE id = $1::text::uuid",
+            &[&historical_movement],
+        )
+        .expect("movement historis tetap ada");
+    let (direction, amount): (String, i64) = (historical_row.get(0), historical_row.get(1));
+    assert_eq!(direction, "inflow");
+    assert_eq!(amount, 40_000);
+
+    let reversal_row = tx
+        .query_one(
+            "SELECT direction, amount, reversal_of_id::text, transaction_id::text, account_id::text
+             FROM financial_cash_movements WHERE id = $1::text::uuid",
+            &[&reversal_id],
+        )
+        .expect("reversal tersimpan sebagai movement baru");
+    let reversal_fields: (String, i64, Option<String>, String, String) = (
+        reversal_row.get(0),
+        reversal_row.get(1),
+        reversal_row.get(2),
+        reversal_row.get(3),
+        reversal_row.get(4),
+    );
+    assert_eq!(reversal_fields.0, "outflow");
+    assert_eq!(reversal_fields.1, 40_000);
+    assert_eq!(
+        reversal_fields.2.as_deref(),
+        Some(historical_movement.as_str())
+    );
+    assert_eq!(reversal_fields.3, transaction_id);
+    assert_eq!(reversal_fields.4, fx.account_a);
+
+    let movement_count: i64 = tx
+        .query_one(
+            "SELECT count(*)::bigint FROM financial_cash_movements
+             WHERE transaction_id = $1::text::uuid",
+            &[&transaction_id],
+        )
+        .expect("hitung movement transaksi void")
+        .get(0);
+    assert_eq!(
+        movement_count, 2,
+        "transaksi void tetap menerima compensating movement tanpa menghapus movement asli"
+    );
+
     expect_sql_error(
         &mut tx,
-        "reversal movement historis pada transaksi void",
-        &SqlState::CHECK_VIOLATION,
+        "reversal duplikat pada transaksi void",
+        &SqlState::UNIQUE_VIOLATION,
         |tx| {
             insert_cash_movement(
                 tx,
@@ -1467,28 +1628,419 @@ fn void_transaction_rejects_new_cash_movements() {
             )
         },
     );
-
-    let historical_row = tx
-        .query_one(
-            "SELECT direction, amount FROM financial_cash_movements WHERE id = $1::text::uuid",
-            &[&historical_movement],
-        )
-        .expect("movement historis tetap ada");
-    let (direction, amount): (String, i64) = (historical_row.get(0), historical_row.get(1));
-    assert_eq!(direction, "inflow");
-    assert_eq!(amount, 40_000);
-    let movement_count: i64 = tx
-        .query_one(
-            "SELECT count(*)::bigint FROM financial_cash_movements
-             WHERE transaction_id = $1::text::uuid",
-            &[&transaction_id],
-        )
-        .expect("hitung movement transaksi void")
-        .get(0);
-    assert_eq!(
-        movement_count, 1,
-        "transaksi void tidak boleh menerima movement baru"
+    expect_sql_error(
+        &mut tx,
+        "reversal terhadap reversal pada transaksi void",
+        &SqlState::CHECK_VIOLATION,
+        |tx| {
+            insert_cash_movement(
+                tx,
+                &CashMovement {
+                    store_id: &fx.store_a,
+                    transaction_id: &transaction_id,
+                    account_id: &fx.account_a,
+                    created_by: &fx.owner_a,
+                    direction: "inflow",
+                    amount: 40_000,
+                    reversal_of_id: Some(&reversal_id),
+                },
+            )
+        },
     );
 
     tx.rollback().expect("rollback fixture");
+}
+
+#[test]
+fn concurrent_void_and_normal_movement_are_serialized() {
+    let Some(database_url) = common::optional_test_database_url("migration_fin01") else {
+        return;
+    };
+    let mut client = db::connect(&database_url).expect("koneksi PostgreSQL test");
+    let fx = committed_fixture(&mut client, "concurrent-void");
+
+    // Kasus 1: void memegang lock baris transaksi lebih dulu. Insert movement
+    // biasa harus menunggu, lalu ditolak setelah void terlihat.
+    let transaction_void_first = insert_committed_manual_transaction(
+        &mut client,
+        &fx.store_a,
+        &fx.income_category_a,
+        "income",
+        None,
+        &fx.owner_a,
+        100_000,
+    );
+    let mut void_tx = client.transaction().expect("mulai transaksi void");
+    let updated = void_tx
+        .execute(
+            "UPDATE financial_transactions
+             SET status = 'void', voided_at = now(), voided_by = $2::text::uuid,
+                 void_reason = 'Salah input'
+             WHERE id = $1::text::uuid",
+            &[&transaction_void_first, &fx.owner_a],
+        )
+        .expect("void dalam transaksi");
+    assert_eq!(updated, 1);
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    let worker_url = database_url.clone();
+    let store_id = fx.store_a.clone();
+    let transaction_id = transaction_void_first.clone();
+    let account_id = fx.account_a.clone();
+    let created_by = fx.owner_a.clone();
+    let insert_worker = thread::spawn(move || {
+        let mut worker = connect_worker(&worker_url);
+        let mut tx = worker
+            .transaction()
+            .expect("mulai transaksi insert movement");
+        started_tx.send(()).expect("sinyal worker mulai");
+        let outcome = match insert_cash_movement(
+            &mut tx,
+            &CashMovement {
+                store_id: &store_id,
+                transaction_id: &transaction_id,
+                account_id: &account_id,
+                created_by: &created_by,
+                direction: "inflow",
+                amount: 10_000,
+                reversal_of_id: None,
+            },
+        ) {
+            Ok(id) => {
+                tx.commit().expect("commit movement worker");
+                Ok(id)
+            }
+            Err(err) => {
+                let _ = tx.rollback();
+                Err(err)
+            }
+        };
+        let _ = result_tx.send(outcome);
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker movement siap");
+    thread::sleep(Duration::from_millis(300));
+    match result_rx.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => {}
+        Ok(outcome) => panic!("insert movement selesai sebelum void commit: {outcome:?}"),
+        Err(mpsc::TryRecvError::Disconnected) => panic!("worker movement terputus"),
+    }
+    void_tx.commit().expect("commit void");
+    let outcome = result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("hasil insert movement setelah void commit");
+    insert_worker.join().expect("join worker movement");
+    let err = outcome.expect_err("movement biasa harus ditolak setelah transaksi void");
+    assert_eq!(err.code(), Some(&SqlState::CHECK_VIOLATION));
+
+    let movement_count: i64 = client
+        .query_one(
+            "SELECT count(*)::bigint FROM financial_cash_movements
+             WHERE transaction_id = $1::text::uuid",
+            &[&transaction_void_first],
+        )
+        .expect("hitung movement setelah void menang")
+        .get(0);
+    assert_eq!(movement_count, 0);
+    let status: String = client
+        .query_one(
+            "SELECT status FROM financial_transactions WHERE id = $1::text::uuid",
+            &[&transaction_void_first],
+        )
+        .expect("baca status transaksi void")
+        .get(0);
+    assert_eq!(status, "void");
+
+    // Kasus 2: insert movement biasa memegang lock lebih dulu. Void harus
+    // menunggu movement commit lalu transaksi berubah void secara konsisten.
+    let transaction_insert_first = insert_committed_manual_transaction(
+        &mut client,
+        &fx.store_a,
+        &fx.income_category_a,
+        "income",
+        None,
+        &fx.owner_a,
+        60_000,
+    );
+    let (inserted_tx, inserted_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (insert_result_tx, insert_result_rx) = mpsc::channel();
+    let holder_url = database_url.clone();
+    let store_id = fx.store_a.clone();
+    let transaction_id = transaction_insert_first.clone();
+    let account_id = fx.account_a.clone();
+    let created_by = fx.owner_a.clone();
+    let holder = thread::spawn(move || {
+        let mut worker = connect_worker(&holder_url);
+        let mut tx = worker
+            .transaction()
+            .expect("mulai transaksi movement holder");
+        let outcome = match insert_cash_movement(
+            &mut tx,
+            &CashMovement {
+                store_id: &store_id,
+                transaction_id: &transaction_id,
+                account_id: &account_id,
+                created_by: &created_by,
+                direction: "inflow",
+                amount: 25_000,
+                reversal_of_id: None,
+            },
+        ) {
+            Ok(id) => {
+                inserted_tx.send(()).expect("sinyal movement tersisip");
+                release_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("tunggu release movement holder");
+                tx.commit().expect("commit movement holder");
+                Ok(id)
+            }
+            Err(err) => {
+                let _ = tx.rollback();
+                Err(err)
+            }
+        };
+        let _ = insert_result_tx.send(outcome);
+    });
+    inserted_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("movement holder siap");
+
+    let (void_started_tx, void_started_rx) = mpsc::channel();
+    let (void_result_tx, void_result_rx) = mpsc::channel();
+    let void_url = database_url.clone();
+    let void_transaction_id = transaction_insert_first.clone();
+    let void_by = fx.owner_a.clone();
+    let void_worker = thread::spawn(move || {
+        let mut worker = connect_worker(&void_url);
+        let mut tx = worker.transaction().expect("mulai transaksi void worker");
+        void_started_tx.send(()).expect("sinyal void worker mulai");
+        let outcome = match tx.execute(
+            "UPDATE financial_transactions
+             SET status = 'void', voided_at = now(), voided_by = $2::text::uuid,
+                 void_reason = 'Salah input'
+             WHERE id = $1::text::uuid",
+            &[&void_transaction_id, &void_by],
+        ) {
+            Ok(rows) => {
+                tx.commit().expect("commit void worker");
+                Ok(rows)
+            }
+            Err(err) => {
+                let _ = tx.rollback();
+                Err(err)
+            }
+        };
+        let _ = void_result_tx.send(outcome);
+    });
+    void_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("void worker siap");
+    thread::sleep(Duration::from_millis(300));
+    match void_result_rx.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => {}
+        Ok(outcome) => panic!("void selesai sebelum movement holder commit: {outcome:?}"),
+        Err(mpsc::TryRecvError::Disconnected) => panic!("void worker terputus"),
+    }
+    release_tx.send(()).expect("release movement holder");
+    let insert_outcome = insert_result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("hasil movement holder");
+    holder.join().expect("join movement holder");
+    insert_outcome.expect("insert movement yang menang lock harus berhasil");
+
+    let void_outcome = void_result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("hasil void worker");
+    void_worker.join().expect("join void worker");
+    assert_eq!(
+        void_outcome.expect("void setelah movement commit harus berhasil"),
+        1
+    );
+
+    let status: String = client
+        .query_one(
+            "SELECT status FROM financial_transactions WHERE id = $1::text::uuid",
+            &[&transaction_insert_first],
+        )
+        .expect("baca status transaksi")
+        .get(0);
+    assert_eq!(status, "void");
+    let movement_count: i64 = client
+        .query_one(
+            "SELECT count(*)::bigint FROM financial_cash_movements
+             WHERE transaction_id = $1::text::uuid",
+            &[&transaction_insert_first],
+        )
+        .expect("hitung movement setelah insert menang")
+        .get(0);
+    assert_eq!(
+        movement_count, 1,
+        "movement yang commit sebelum void tetap tersimpan utuh"
+    );
+
+    cleanup_committed_fixture(&mut client, &fx);
+}
+
+#[test]
+fn concurrent_reversals_of_same_movement_allow_at_most_one() {
+    let Some(database_url) = common::optional_test_database_url("migration_fin01") else {
+        return;
+    };
+    let mut client = db::connect(&database_url).expect("koneksi PostgreSQL test");
+    let fx = committed_fixture(&mut client, "concurrent-reversal");
+
+    let transaction_id = insert_committed_manual_transaction(
+        &mut client,
+        &fx.store_a,
+        &fx.income_category_a,
+        "income",
+        None,
+        &fx.owner_a,
+        100_000,
+    );
+    let original_movement = {
+        let mut tx = client.transaction().expect("mulai transaksi movement asli");
+        let id = insert_cash_movement(
+            &mut tx,
+            &CashMovement {
+                store_id: &fx.store_a,
+                transaction_id: &transaction_id,
+                account_id: &fx.account_a,
+                created_by: &fx.owner_a,
+                direction: "inflow",
+                amount: 40_000,
+                reversal_of_id: None,
+            },
+        )
+        .expect("insert movement asli");
+        tx.commit().expect("commit movement asli");
+        id
+    };
+    void_committed_transaction(&mut client, &transaction_id, &fx.owner_a);
+
+    let (inserted_tx, inserted_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (first_result_tx, first_result_rx) = mpsc::channel();
+    let first_url = database_url.clone();
+    let store_id = fx.store_a.clone();
+    let tx_id = transaction_id.clone();
+    let account_id = fx.account_a.clone();
+    let created_by = fx.owner_a.clone();
+    let original_id = original_movement.clone();
+    let first = thread::spawn(move || {
+        let mut worker = connect_worker(&first_url);
+        let mut tx = worker
+            .transaction()
+            .expect("mulai transaksi reversal pertama");
+        let id = insert_cash_movement(
+            &mut tx,
+            &CashMovement {
+                store_id: &store_id,
+                transaction_id: &tx_id,
+                account_id: &account_id,
+                created_by: &created_by,
+                direction: "outflow",
+                amount: 40_000,
+                reversal_of_id: Some(&original_id),
+            },
+        )
+        .expect("reversal pertama valid");
+        inserted_tx.send(()).expect("sinyal reversal pertama");
+        release_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("tunggu release reversal pertama");
+        tx.commit().expect("commit reversal pertama");
+        let _ = first_result_tx.send(id);
+    });
+    inserted_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("reversal pertama siap");
+
+    let (second_started_tx, second_started_rx) = mpsc::channel();
+    let (second_result_tx, second_result_rx) = mpsc::channel();
+    let second_url = database_url.clone();
+    let store_id = fx.store_a.clone();
+    let tx_id = transaction_id.clone();
+    let account_id = fx.account_a.clone();
+    let created_by = fx.owner_a.clone();
+    let original_id = original_movement.clone();
+    let second = thread::spawn(move || {
+        let mut worker = connect_worker(&second_url);
+        let mut tx = worker
+            .transaction()
+            .expect("mulai transaksi reversal kedua");
+        second_started_tx
+            .send(())
+            .expect("sinyal reversal kedua mulai");
+        let outcome = match insert_cash_movement(
+            &mut tx,
+            &CashMovement {
+                store_id: &store_id,
+                transaction_id: &tx_id,
+                account_id: &account_id,
+                created_by: &created_by,
+                direction: "outflow",
+                amount: 40_000,
+                reversal_of_id: Some(&original_id),
+            },
+        ) {
+            Ok(id) => {
+                tx.commit().expect("commit reversal kedua");
+                Ok(id)
+            }
+            Err(err) => {
+                let _ = tx.rollback();
+                Err(err)
+            }
+        };
+        let _ = second_result_tx.send(outcome);
+    });
+    second_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("reversal kedua siap");
+    thread::sleep(Duration::from_millis(300));
+    match second_result_rx.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => {}
+        Ok(outcome) => {
+            panic!("reversal kedua selesai sebelum reversal pertama commit: {outcome:?}")
+        }
+        Err(mpsc::TryRecvError::Disconnected) => panic!("worker reversal kedua terputus"),
+    }
+
+    release_tx.send(()).expect("release reversal pertama");
+    let first_id = first_result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("id reversal pertama");
+    first.join().expect("join reversal pertama");
+    let second_outcome = second_result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("hasil reversal kedua");
+    second.join().expect("join reversal kedua");
+
+    let err = second_outcome.expect_err("reversal kedua harus ditolak");
+    assert_eq!(err.code(), Some(&SqlState::UNIQUE_VIOLATION));
+
+    let reversal_count: i64 = client
+        .query_one(
+            "SELECT count(*)::bigint FROM financial_cash_movements
+             WHERE reversal_of_id = $1::text::uuid",
+            &[&original_movement],
+        )
+        .expect("hitung reversal movement asli")
+        .get(0);
+    assert_eq!(reversal_count, 1, "maksimal satu reversal boleh tersimpan");
+    let stored_reversal: String = client
+        .query_one(
+            "SELECT id::text FROM financial_cash_movements
+             WHERE reversal_of_id = $1::text::uuid",
+            &[&original_movement],
+        )
+        .expect("baca reversal tersimpan")
+        .get(0);
+    assert_eq!(stored_reversal, first_id);
+
+    cleanup_committed_fixture(&mut client, &fx);
 }
