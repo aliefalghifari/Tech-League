@@ -4,6 +4,7 @@ use postgres::{Client, GenericClient, Row};
 use serde_json::{Map, Value, json};
 
 use crate::domain::DomainError;
+use crate::domain::finance;
 use crate::domain::inventory;
 use crate::domain::repository::{row_bool, row_i32, row_i64, row_opt_string, row_string};
 use crate::domain::sales::state::{allowed_payment_transition, allowed_status_transition};
@@ -345,6 +346,7 @@ pub fn update_order(
         new_payment = target;
     }
     let mark_paid = current_payment == "unpaid" && new_payment == "paid";
+    let mark_completed = current_status != "completed" && new_status == "completed";
 
     if current_status != "shipped" && new_status == "shipped" {
         let items = tx
@@ -389,6 +391,15 @@ pub fn update_order(
         ],
     )
     .map_err(DomainError::from)?;
+
+    if mark_completed {
+        // Pembayaran dianggap aktual bila order sudah paid sebelum completion
+        // atau menjadi paid pada transisi yang sama.
+        let create_inflow = current_payment == "paid" || new_payment == "paid";
+        finance::record_order_completion(&mut tx, store_id, user_id, order_id, create_inflow)?;
+    } else if current_status == "completed" && mark_paid {
+        finance::record_order_payment_inflow(&mut tx, store_id, user_id, order_id)?;
+    }
 
     let order = fetch_order(&mut tx, store_id, order_id)?
         .ok_or_else(|| DomainError::internal("pesanan tidak ditemukan setelah update"))?;

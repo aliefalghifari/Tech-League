@@ -297,8 +297,22 @@ Request: subset `{ "status"?, "paymentStatus"?, "notes"? }`.
 - `status` hanya transisi yang diizinkan di atas; selain itu `409 INVALID_TRANSITION`.
 - `paymentStatus`: `unpaid` → `paid` (server set `paidAt = now`), `paid` → `refunded` (`paidAt` dipertahankan); selain itu `409 INVALID_TRANSITION`.
 - **Efek stok**: saat transisi status ke `shipped`, server membuat `stock_movements` `reason = 'sale'`, `delta = -quantity` per item (`reference_type = 'order'`, `reference_id = order.id`, `created_by` = user). Jika stok salah satu item kurang → `409 INSUFFICIENT_STOCK` dan **seluruh perubahan dibatalkan** (transaksi DB, status tidak berubah).
+- **Efek finansial (FIN-02)**: seluruh efek berada dalam transaksi yang sama dengan perubahan order (gagal salah satu → rollback total).
+  - Saat transisi status menjadi `completed`, server mencatat satu `financial_transactions` `transaction_type = 'income'`, `source_type = 'order_completion'`, `order_id = order.id`, `amount = order.totalAmount` tersimpan, `status = 'posted'`, `occurred_at` = waktu transisi, memakai kategori income default aktif milik toko. Order dengan `totalAmount = 0` ditolak `409 INVALID_TRANSITION` dan seluruh PATCH rollback.
+  - Cash inflow hanya untuk pembayaran aktual (`direction = 'inflow'`) pada akun default aktif milik toko, sebesar nilai pendapatan order dan `occurred_at = order.paidAt`:
+    - order sudah `paid` sebelum completion atau menjadi `paid` pada PATCH completion yang sama → income transaction + cash movement dibuat bersama saat completion;
+    - completion saat order masih `unpaid` → hanya income transaction;
+    - order yang sudah `completed` lalu `unpaid` → `paid` → hanya cash movement (tanpa income transaction kedua).
+  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut; selain itu → `401 UNAUTHENTICATED` (akun nonaktif) / `403 FORBIDDEN` (bukan anggota) dan seluruh PATCH rollback. Kategori income default atau akun default yang tidak ada/tidak aktif/tidak unik → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` per order dan maksimal satu cash movement inflow per order; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`.
+  - Refund (`paid` → `refunded`) belum memiliki accounting reversal: perilaku transisi pembayaran tidak berubah dan baris finansial yang sudah tercatat tidak diubah/dihapus (keputusan refund accounting masih terbuka).
 - `notes` boleh diubah kapan saja.
-`200`: `Order`. `400` · `404` · `409 INVALID_TRANSITION` · `409 INSUFFICIENT_STOCK`.
+`200`: `Order`. `400` · `401` · `403` · `404` · `409 INVALID_TRANSITION` · `409 INSUFFICIENT_STOCK` · `409 CONFLICT`.
+
+---
+
+## Catatan FIN-02 — Pencatatan Pendapatan Order
+
+Implementasi backend mengikuti aturan di atas tanpa endpoint baru. Konfigurasi default finansial per toko berasal dari migration `0009_financial_order_income_defaults.sql`: kolom `is_default` + unique partial index per toko/tipe (kategori) dan per toko (akun), backfill kategori sistem `Penjualan` (income) dan akun `Kas` (cash) untuk toko yang sudah ada, serta `financial_cash_movements.idempotency_key` unik untuk inflow order (`order:<orderId>:completion:inflow`). Toko baru wajib dibuat bersama default tersebut dalam transaksi pembuatan toko yang sama melalui `domain::finance::provision_store_defaults`; belum ada endpoint pembuatan toko pada model auth baru sehingga provisioning untuk toko baru belum terpasang di jalur HTTP.
 
 ---
 

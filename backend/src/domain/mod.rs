@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod error;
+pub mod finance;
 pub mod inventory;
 pub mod qc;
 pub mod reporting;

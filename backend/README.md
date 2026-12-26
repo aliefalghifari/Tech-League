@@ -123,6 +123,19 @@ CRUD admin, JWT kedaluwarsa, dan rotasi refresh konkuren. Bila `TEST_DATABASE_UR
 (`CI=true`/`GITHUB_ACTIONS`/`GITLAB_CI`) atau `REQUIRE_TEST_DATABASE=1`, test database wajib
 berjalan dan test gagal bila env tersebut tidak tersedia.
 
+Integration test pencatatan pendapatan order (`tests/fin02_income_recording.rs`, FIN-02) memakai
+`TEST_DATABASE_URL` database test yang sudah dimigrasi sampai `0009_financial_order_income_defaults.sql`
+(tanpa perlu CA tambahan bila koneksi lokal non-TLS). Test mencakup completion/payment order,
+cash inflow pada `paid_at`, idempotency dan konkurensi completion/payment dengan koneksi terpisah,
+rollback saat kategori/akun/cash movement gagal, isolasi toko dan aktor non-anggota, order total 0,
+serta regresi pengurangan stok saat `shipped` dan perilaku refund yang belum memiliki reversal:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+cargo test --offline --test fin02_income_recording
+```
+
 Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
 database test bermigrasi yang sama dengan TLS + CA root. Test mencakup AuthN/platform AuthZ,
 rate limit `register`/`login`/`refresh` (termasuk tanpa efek samping DB), otorisasi toko
