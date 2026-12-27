@@ -12,6 +12,7 @@ Skema PostgreSQL untuk backend TechLeague (`docs/api.md`). Target: PostgreSQL 13
 - `0007_financial_void_cash_movement_guard.sql` — FIN-01A: memperbarui trigger `financial_cash_movements_integrity` agar cash movement baru hanya boleh dibuat untuk transaksi berstatus `posted` (transaksi `void` ditolak) tanpa mengubah aturan reversal historis.
 - `0008_financial_void_reversal_guard.sql` — FIN-01B: memperbarui trigger `financial_cash_movements_integrity` agar transaksi `void` tetap menolak cash movement biasa tetapi menerima reversal valid, menolak reversal terhadap reversal, serta mengunci baris transaksi induk (`FOR SHARE`) sebelum membaca status untuk mencegah race void vs insert movement.
 - `0009_financial_order_income_defaults.sql` — FIN-02: kolom `is_default` pada `financial_categories` dan `financial_accounts` dengan unique partial index per toko, backfill kategori sistem `Penjualan` dan akun kas `Kas` untuk toko existing, serta kolom `financial_cash_movements.idempotency_key` dengan unique constraint untuk idempotensi inflow order.
+- `0010_stock_movement_actor_store_members.sql` — AXUM-10: memperbarui trigger `stock_movements_integrity` agar aktor `created_by` divalidasi melalui `store_members` untuk toko produk (dengan fallback kompatibilitas `users.store_id` untuk data legacy); runtime Axum tetap tidak memakai `users.store_id`.
 
 ## Menerapkan
 Cara disarankan (runner membungkus tiap migrasi + baris ledger `schema_migrations` dalam satu transaksi, melewati versi yang sudah tercatat di ledger, dan memverifikasi checksum file lama):
@@ -41,7 +42,8 @@ for file in \
     migrations/0006_financial_schema_foundation.sql \
     migrations/0007_financial_void_cash_movement_guard.sql \
     migrations/0008_financial_void_reversal_guard.sql \
-    migrations/0009_financial_order_income_defaults.sql
+    migrations/0009_financial_order_income_defaults.sql \
+    migrations/0010_stock_movement_actor_store_members.sql
 do
     version="$(basename "$file")"
     applied="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc \
@@ -76,15 +78,15 @@ ALTER TABLE public.users_supabase_legacy
 COMMIT;
 ```
 
-3. Jalankan `cargo run --bin migrate` dari `backend/` dengan `DATABASE_URL` Supabase Session Pooler (port 5432). Runner menerapkan seluruh migrasi yang belum tercatat (saat ini `0001`–`0009`); `0004` mengarahkan ulang FK `refresh_sessions.user_id` ke `users.id` baru.
+3. Jalankan `cargo run --bin migrate` dari `backend/` dengan `DATABASE_URL` Supabase Session Pooler (port 5432). Runner menerapkan seluruh migrasi yang belum tercatat (saat ini `0001`–`0010`); `0004` mengarahkan ulang FK `refresh_sessions.user_id` ke `users.id` baru.
 4. Jangan menghapus `users_supabase_legacy` tanpa persetujuan; tabel legacy (`users.role`, `users.store_id`) dipertahankan untuk kompatibilitas.
 
 Catatan TLS: Session Pooler memakai rantai sertifikat **Supabase Root 2021 CA** yang tidak ada di trust store OS, sehingga koneksi `postgres`/native-tls gagal verifikasi bila `DATABASE_SSL_ROOT_CERT` kosong. Isi env tersebut dengan file CA root Supabase (tetap ke host/port Session Pooler dari `DATABASE_URL`).
 
-Database baru/kosong tidak memerlukan langkah rename ini. Database legacy repo (13 tabel, `users` dengan `full_name`/`store_id`) cukup menjalankan runner untuk menerapkan migrasi yang belum tercatat (`0004` sampai versi terbaru, saat ini `0009`).
+Database baru/kosong tidak memerlukan langkah rename ini. Database legacy repo (13 tabel, `users` dengan `full_name`/`store_id`) cukup menjalankan runner untuk menerapkan migrasi yang belum tercatat (`0004` sampai versi terbaru, saat ini `0010`).
 
 ## Aturan
-- File migrasi yang sudah diterapkan **jangan diubah**. Perubahan skema = file baru bernomor urut berikutnya setelah versi terbaru (saat ini `0009_...sql`).
+- File migrasi yang sudah diterapkan **jangan diubah**. Perubahan skema = file baru bernomor urut berikutnya setelah versi terbaru (saat ini `0010_...sql`).
 - Semua perubahan skema lewat migrasi SQL; tidak ada ORM.
 - Waktu disimpan sebagai `timestamptz`; uang sebagai `bigint` rupiah (tanpa desimal); ID sebagai `uuid` (`gen_random_uuid()`).
 - `users.platform_role` hanya `user`/`admin`; store role (`owner`/`staff`) hanya di `store_members`.

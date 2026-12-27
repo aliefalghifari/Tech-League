@@ -5,14 +5,42 @@
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 
 use crate::api::AppState;
 use crate::api::error::ApiError;
-use crate::api::routes::extract::{ApiJson, VerifiedStore};
-use crate::stores::StoreAuthorizationService;
-use crate::stores::dto::{
-    StoreDetailResponse, StoreEnvelope, StoreMembershipResponse, StoreResponse, UpdateStoreRequest,
+use crate::api::routes::extract::{ApiJson, AuthenticatedUser, VerifiedStore};
+use crate::stores::{
+    CreateStoreInput, CreateStoreRequest, StoreAuthorizationService,
+    dto::{
+        StoreDetailResponse, StoreEnvelope, StoreMembershipResponse, StoreResponse,
+        UpdateStoreRequest,
+    },
 };
+
+pub async fn create(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    ApiJson(payload): ApiJson<CreateStoreRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (store, context) = crate::stores::create_store(
+        state.pool().clone(),
+        &user.id,
+        CreateStoreInput {
+            name: payload.name,
+            category_id: payload.category_id,
+        },
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(StoreDetailResponse {
+            store: StoreResponse::from(&store),
+            membership: StoreMembershipResponse { role: context.role },
+        }),
+    ))
+}
 
 pub async fn detail(
     VerifiedStore { context, store }: VerifiedStore,

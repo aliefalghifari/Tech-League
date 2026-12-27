@@ -4,6 +4,7 @@ pub mod auth;
 pub mod cookie;
 pub mod cors;
 pub mod extract;
+pub mod orders;
 pub mod stores;
 pub mod users;
 
@@ -27,8 +28,17 @@ pub fn api_v1_routes() -> Router<AppState> {
                 .patch(users::update)
                 .delete(users::delete),
         )
+        .route("/stores", post(stores::create))
         .route(
             "/stores/{storeId}",
             get(stores::detail).patch(stores::update),
+        )
+        .route(
+            "/stores/{storeId}/orders",
+            get(orders::list).post(orders::create),
+        )
+        .route(
+            "/stores/{storeId}/orders/{orderId}",
+            get(orders::detail).patch(orders::update),
         )
 }
