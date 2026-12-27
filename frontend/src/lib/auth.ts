@@ -32,6 +32,19 @@ type MeResponse = {
 };
 
 export async function register(input: RegisterInput): Promise<RegisterResponse> {
+  if (DEV_BYPASS_AUTH) {
+    const user: AuthUser = {
+      ...DEV_MOCK_USER,
+      id: `mock-${Date.now()}`,
+      fullName: input.fullName,
+      email: input.email,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    localStorage.setItem("tech-league-mock-account", JSON.stringify({ ...user, password: input.password }));
+    clearAuthError();
+    return { message: "Akun berhasil dibuat.", user };
+  }
   const response = await apiRequest<RegisterResponse>("/api/v1/auth/register", {
     method: "POST",
     body: input,
@@ -43,8 +56,18 @@ export async function register(input: RegisterInput): Promise<RegisterResponse> 
 
 export async function signIn(email: string, password: string): Promise<AuthUser> {
   if (DEV_BYPASS_AUTH) {
-    setAuthenticated("dev-bypass-token", DEV_MOCK_USER);
-    return DEV_MOCK_USER;
+    const normalizedEmail = email.trim().toLowerCase();
+    const savedAccount = localStorage.getItem("tech-league-mock-account");
+    const account = savedAccount ? JSON.parse(savedAccount) as AuthUser & { password: string } : null;
+    const invalidDemoPassword = normalizedEmail === "mey@verisium.local" && password === "password123";
+    if (invalidDemoPassword || !email.includes("@") || password.length < 8 || (account && account.email.toLowerCase() === normalizedEmail && account.password !== password)) {
+      throw new Error("Email atau password belum cocok. Coba periksa lagi, ya.");
+    }
+    const user: AuthUser = account?.email.toLowerCase() === normalizedEmail
+      ? account
+      : { ...DEV_MOCK_USER, email: email.trim(), fullName: email.split("@")[0] || DEV_MOCK_USER.fullName };
+    setAuthenticated("dev-bypass-token", user);
+    return user;
   }
   const session = await apiRequest<LoginResponse>("/api/v1/auth/login", {
     method: "POST",

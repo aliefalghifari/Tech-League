@@ -1,10 +1,10 @@
 :root {
-  --bg-page: #ECE3D4;
+  --bg-page: #ECDFCC;
   --bg-surface: #FFFFFF;
   --bg-field: #F8F6F2;
-  --accent: #1659E8;
-  --accent-hover: #1048C3;
-  --accent-readable: #1659E8;
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
+  --accent-readable: #2563EB;
   --accent-tint: #EAF1FF;
   --success: #176B38;
   --warning: #9A5A00;
@@ -41,8 +41,8 @@
   --bg-page: #0E1728;
   --bg-surface: #15243A;
   --bg-field: #1B2C45;
-  --accent: #1659E8;
-  --accent-hover: #0F47C1;
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
   --accent-readable: #9BB8F7;
   --accent-tint: #223858;
   --success: #73D38B;

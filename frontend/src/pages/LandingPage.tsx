@@ -61,7 +61,7 @@ function Navbar() {
       <a className={styles.logoLink} href="#beranda" aria-label="Software Kita Apa, kembali ke atas" onClick={() => setMobileOpen(false)}><Brand /></a>
       <div className={styles.navMenu} data-open={mobileOpen} onClick={event => { if ((event.target as HTMLElement).closest('a[href^="#"]')) setMobileOpen(false); }}>
         <div className={styles.navLinks}><a href="#fitur">Fitur</a><a href="#cara-kerja">Cara Kerja</a><a href="#preview">Preview</a></div>
-        <div className={styles.navActions}><Link to="/login">Masuk</Link><Link className={styles.navCta} to="/login">Get Started</Link></div>
+        <div className={styles.navActions}><Link to="/login">Masuk</Link><Link className={styles.navCta} to="/register">Daftar</Link></div>
       </div>
       <button className={styles.menuToggle} aria-label={mobileOpen ? "Tutup menu" : "Buka menu"} aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X size={21} /> : <Menu size={21} />}</button>
     </nav>
@@ -107,7 +107,7 @@ function Hero() {
         <span className={styles.heroBadge}><img src={`${assets}106-2-99168ba62b2c3538.svg`} alt="" />Solusi Manajemen Toko #1</span>
         <h1>Urus toko,<br />tanpa <em>ribet.</em></h1>
         <p>Kelola barang, pantau stok, dan selesaikan pekerjaan toko Anda dalam satu software.</p>
-        <div className={styles.heroButtons}><Link to="/login" className={styles.primaryButton}>Get Started <img src={`${assets}106-2-95cdcf44fc6913cc.svg`} alt="" /></Link><a className={styles.secondaryButton} href="#preview">Lihat Preview</a></div>
+        <div className={styles.heroButtons}><Link to="/register" className={styles.primaryButton}>Get Started <img src={`${assets}106-2-95cdcf44fc6913cc.svg`} alt="" /></Link><a className={styles.secondaryButton} href="#preview">Lihat Preview</a></div>
         <small className={styles.trust}>Dipercaya oleh ratusan pemilik toko &amp; admin retail</small>
       </div>
       <DashboardPreview />
@@ -179,7 +179,7 @@ function CallToAction() {
       <div className={`${styles.ctaPill} ${styles.pillTop}`}><img src={`${assets}106-404-a7659fa8968b4603.svg`} alt="" />QC Otomatis</div>
       <div className={`${styles.ctaPill} ${styles.pillBottomLeft}`}><img src={`${assets}106-404-1633c49718fd1a7d.svg`} alt="" />Pantau Stok Real-time</div>
       <div className={`${styles.ctaPill} ${styles.pillBottomRight}`}><img src={`${assets}106-404-1633c49718fd1a7d.svg`} alt="" />Asisten AI Terintegrasi</div>
-      <div className={styles.ctaCopy} data-stagger><span>MULAI HARI INI</span><h2>Siap rapikan operasional<br />tokomu <em>tanpa ribet.</em></h2><p>Bergabung bersama ratusan admin &amp; pemilik toko yang beralih ke<br className={styles.desktopBreak} /> manajemen otomatis. Tidak perlu setup rumit.</p><Link to="/login" className={styles.ctaButton}>Mulai Sekarang — Get Started <img src={`${assets}106-404-840385c4bab67fd0.svg`} alt="" /></Link><small>Mulai gratis sekarang • Tanpa kartu kredit • Setup 2 menit</small></div>
+      <div className={styles.ctaCopy} data-stagger><span>MULAI HARI INI</span><h2>Siap rapikan operasional<br />tokomu <em>tanpa ribet.</em></h2><p>Bergabung bersama ratusan admin &amp; pemilik toko yang beralih ke<br className={styles.desktopBreak} /> manajemen otomatis. Tidak perlu setup rumit.</p><Link to="/register" className={styles.ctaButton}>Mulai Sekarang — Get Started <img src={`${assets}106-404-840385c4bab67fd0.svg`} alt="" /></Link><small>Mulai gratis sekarang • Tanpa kartu kredit • Setup 2 menit</small></div>
     </div>
   </section>;
 }

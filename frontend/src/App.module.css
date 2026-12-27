@@ -611,3 +611,93 @@ select:focus-visible {
 .submit:hover:enabled {
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
 }
+
+/* Figma auth screens */
+.authPage{position:relative;isolation:isolate;min-height:100vh;min-height:100dvh;padding:20px 32px 12px;display:grid;grid-template-rows:36px minmax(0,1fr) auto;gap:0;background-color:#ECDFCC;color:#0F1F37}
+.authBackground{position:fixed;inset:0;z-index:0;pointer-events:none;user-select:none;background-position:center;background-repeat:no-repeat;background-size:cover}
+.authBackgroundDark{display:none}
+.authTop,.authCenter,.authFooter{position:relative;z-index:1}
+.authTop{display:flex;align-items:center;justify-content:space-between;position:relative;z-index:1}
+.authTop .logo{gap:10px;color:#0F1F37;font-size:15px;letter-spacing:-.035em}
+.authTop .logoIcon{width:36px;height:36px;border-radius:10px;background:#2563EB;color:white}
+.authTop .logo b{padding:5px 10px;border:1px solid #BFDBFE;border-radius:999px;background:#EFF6FF;color:#2563EB;font-size:11px;line-height:1.2}
+.authTop .theme{width:36px;height:36px;border:1px solid #DCE4EF;border-radius:50%;background:#fff;color:#0F1F37}
+.authCenter{min-height:0;display:grid;place-items:center;padding:10px 0}
+.authCard{width:min(460px,100%);min-height:0;padding:30px 32px;border:1px solid #E2E8F0;border-radius:16px;background:#fff;box-shadow:0 1px 2px #0f172a08;display:block}
+.loginForm,.authForm{width:100%;margin:0}
+.authHeading{margin:0 0 22px;color:#0F1F37;font-size:30px;line-height:1.25;font-weight:700;letter-spacing:-.045em}
+.authHeading .serif,.registerHeading .serif{color:#0F1F37;border-color:#2563EB}
+.authField{display:grid;gap:8px;margin:0 0 17px;color:#0F1F37}
+.authField>b,.registerField>label{font-size:13px;line-height:1.35;font-weight:700;color:#0F1F37}
+.authInput{width:100%;height:44px;display:flex;align-items:center;gap:12px;padding:0 13px;border:1px solid #DCE4EF;border-radius:16px;background:#fff;color:#64748B}
+.authInput:focus-within{outline:2px solid #BFDBFE;outline-offset:1px}
+.authInput>svg{width:17px;height:17px;flex:0 0 17px;color:#64748B}
+.authInput input,.authInput select{width:100%;min-width:0;height:100%;border:0;outline:0;background:transparent;color:#0F1F37;font-size:14px}
+.authInput input::placeholder{color:#94A3B8;opacity:1}
+.authInput select{appearance:none}
+.authInput button{width:28px;height:32px;flex:0 0 28px;border:0;background:transparent;color:#64748B;display:grid;place-items:center;padding:0}
+.authInvalid{border-color:#FF3737;background:#FFF8F8}
+.options{display:flex;justify-content:space-between;align-items:center;margin:18px 0 24px;color:#475569;font-size:13px}
+.options a{color:#2563EB;text-decoration:none;font-weight:600}
+.remember{display:flex;align-items:center;gap:8px;color:#475569;font-weight:400}
+.remember input{appearance:none;width:16px;height:16px;margin:0;border:1px solid #CBD5E1;border-radius:4px;background:#fff}
+.remember input:checked{border-color:#2563EB;background:#2563EB;box-shadow:inset 0 0 0 3px #fff}
+.loginError{display:flex;align-items:center;gap:8px;margin:-4px 0 12px;padding:9px 12px;border:1px solid #FECACA;border-radius:999px;background:#FEF2F2;color:#DC2626;font-size:12px;line-height:1.35}
+.loginError svg{flex:0 0 16px}
+.authSubmit{width:100%;min-height:44px;margin:0;border:1px solid #0F1F37;border-radius:999px;background:#2563EB;color:#fff;font-size:15px;font-weight:600;box-shadow:none;cursor:pointer}
+.authSubmit:hover:enabled{background:#1D4ED8}
+.authSwitch{margin-top:20px;padding:21px 0 0;border-top:1px solid #E2E8F0;color:#64748B;text-align:center;font-size:13px}
+.authSwitch a{margin-left:3px;color:#2563EB;font-weight:600;text-decoration:underline;text-underline-offset:2px}
+.authFooter{align-self:end;text-align:center;color:#475569;font-size:12px;line-height:1.4}
+.registerStepTop{margin:0;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.registerBack{min-height:24px;display:inline-flex;align-items:center;gap:7px;padding:0;border:0;background:transparent;color:#64748B;font-size:12px;font-weight:600;text-decoration:none;cursor:pointer}
+.registerBack:hover{color:#2563EB}
+.stepBadge{padding:5px 10px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:11px;font-weight:600;white-space:nowrap}
+.registerProgress{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0 25px}
+.registerProgressSegment,.registerProgressActive{height:6px;border-radius:999px}
+.registerProgressSegment{background:#E2E8F0}
+.registerProgressActive{background:#2563EB}
+.registerHeading{margin:0 0 6px!important;color:#0F1F37;font-size:30px!important;line-height:1.2;letter-spacing:-.045em!important}
+.registerDescription{margin:0 0 25px;color:#64748B;font-size:14px;line-height:1.45}
+.registerField{display:grid;gap:7px;margin:0 0 14px}
+.registerField .authInput{height:44px;border-radius:14px}
+.registerField .authInput>svg{width:17px;height:17px}
+.registerField .authInput input,.registerField .authInput select{font-size:14px}
+.registerField .authInput select:invalid{color:#94A3B8}
+.registerField .passwordVisibility{width:28px;height:32px;flex:0 0 28px}
+.passwordStrength{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:5px 0 7px}
+.passwordStrengthSegment{height:4px;border-radius:999px;background:#E2E8F0}
+.passwordStrengthSegment[data-active=true]{background:#93B4F8}
+.passwordStrength[data-strength="3"] .passwordStrengthSegment[data-active=true]{background:#2563EB}
+.passwordStrengthLabel{display:block;margin:0 0 6px;color:#0F1F37;font-size:12px;line-height:1.35}
+.passwordRules{display:grid;grid-template-columns:1fr 1fr;gap:5px 16px}
+.passwordRule{min-width:0;display:flex;align-items:center;gap:8px;color:#475569;font-size:12px;line-height:1.3}
+.passwordRule[data-failed=true]{color:#EF2929}
+.ruleBox{width:18px;height:18px;flex:0 0 18px;display:grid;place-items:center;border:1px solid #CBD5E1;border-radius:4px;background:#fff}
+.ruleSymbol{width:14px;height:14px;display:grid;place-items:center;color:#2563EB;font-size:16px;font-weight:700;line-height:1}
+.passwordRule[data-failed=true] .ruleSymbol{color:#EF2929}
+.registerError{margin:8px 0 10px;border:0;background:transparent;color:#DC2626;padding:0;font-size:12px}
+.authForm .authSubmit{margin-top:15px}
+.authForm .authSwitch{margin-top:19px;padding-top:18px}
+.authForm:has(.passwordRules) .authSubmit{margin-top:12px}
+.authForm:has(#register-category) .registerDescription{margin-bottom:18px}
+.authForm:has(#register-category) .registerField{gap:6px;margin-bottom:10px}
+.authForm:has(#register-category) .authSubmit{margin-top:4px}
+[data-theme="dark"] .authPage{background-color:#0E1728;color:#F4F6FA}
+[data-theme="dark"] .authBackgroundLight{display:none}
+[data-theme="dark"] .authBackgroundDark{display:block}
+[data-theme="dark"] .authCard{background:#15243A;border-color:#35465D}
+[data-theme="dark"] .authTop .logo,[data-theme="dark"] .authHeading,[data-theme="dark"] .authHeading .serif,[data-theme="dark"] .registerHeading,[data-theme="dark"] .registerHeading .serif,[data-theme="dark"] .authField,[data-theme="dark"] .authField>b,[data-theme="dark"] .registerField>label,[data-theme="dark"] .passwordStrengthLabel{color:#F4F6FA}
+[data-theme="dark"] .authTop .theme,[data-theme="dark"] .authInput{background:#1B2C45;border-color:#35465D;color:#B8C3D3}
+[data-theme="dark"] .authTop .logo b{background:#223858;color:#9BB8F7;border-color:#35465D}
+[data-theme="dark"] .authInput input,[data-theme="dark"] .authInput select{color:#F4F6FA}
+[data-theme="dark"] .authInput input::placeholder{color:#AEBACD}
+[data-theme="dark"] .options,[data-theme="dark"] .remember,[data-theme="dark"] .authSwitch,[data-theme="dark"] .authFooter,[data-theme="dark"] .registerDescription,[data-theme="dark"] .registerBack,[data-theme="dark"] .passwordRule{color:#B8C3D3}
+[data-theme="dark"] .options a,[data-theme="dark"] .authSwitch a{color:#9BB8F7}
+[data-theme="dark"] .authSwitch{border-color:#35465D}
+[data-theme="dark"] .stepBadge{background:#283447;color:#D0D9E7}
+[data-theme="dark"] .registerProgressSegment,[data-theme="dark"] .passwordStrengthSegment{background:#35465D}
+[data-theme="dark"] .registerProgressActive,[data-theme="dark"] .passwordStrengthSegment[data-active=true]{background:#2563EB}
+[data-theme="dark"] .ruleBox{background:#1B2C45;border-color:#52647C}
+[data-theme="dark"] .authInvalid{background:#47272D;border-color:#FF5757}
+@media(max-width:600px){.authPage{padding:14px 16px 12px;grid-template-rows:36px minmax(0,1fr) auto}.authCenter{padding:16px 0}.authCard{padding:24px 20px;border-radius:15px}.authHeading,.registerHeading{font-size:26px!important}.registerDescription{margin-bottom:19px}.registerProgress{margin:13px 0 20px}.passwordRules{gap:6px 9px}.passwordRule{font-size:11px}.authFooter{font-size:11px}}

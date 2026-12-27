@@ -32,12 +32,7 @@ export const DEV_MOCK_USER: AuthUser = {
 };
 
 let state: AuthState = DEV_BYPASS_AUTH
-  ? {
-      status: "authenticated",
-      accessToken: "dev-bypass-token",
-      user: DEV_MOCK_USER,
-      error: null,
-    }
+  ? { status: "unauthenticated", accessToken: null, user: null, error: null }
   : {
       status: "loading",
       accessToken: null,

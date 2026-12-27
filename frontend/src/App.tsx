@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ChartNoAxesColumn,
   CircleAlert,
+  Check,
   ClipboardCheck,
   Eye,
   EyeOff,
@@ -30,6 +31,8 @@ import {
   useNavigate,
 } from "react-router-dom";
 import { APP_NAME, APP_SUFFIX, authCopy } from "./data/copy";
+import authDoodleDark from "./assets/doodle-bg-dark.svg";
+import authDoodleLight from "./assets/doodle-bg-light.svg";
 import { getApiErrorMessage } from "./lib/api";
 import { AuthProvider, useAuth } from "./lib/auth-context";
 import { register, signIn, signOut } from "./lib/auth";
@@ -273,13 +276,12 @@ function Brand() {
 
 function AuthLayout({ children }: { children: ReactNode }) {
   return (
-    <div className={s.auth}>
-      <Brand />
-      <section className={s.authCard}>
-        <header className={s.authHead}><Logo /><Theme /></header>
-        {children}
-        <footer>{String.fromCharCode(169)} 2026 Software Kita Apa.namanya</footer>
-      </section>
+    <div className={s.authPage}>
+      <div className={`${s.authBackground} ${s.authBackgroundLight}`} style={{ backgroundImage: `url("${authDoodleLight}")` }} aria-hidden="true" />
+      <div className={`${s.authBackground} ${s.authBackgroundDark}`} style={{ backgroundImage: `url("${authDoodleDark}")` }} aria-hidden="true" />
+      <header className={s.authTop}><Logo /><Theme /></header>
+      <main className={s.authCenter}><section className={s.authCard}>{children}</section></main>
+      <footer className={s.authFooter}>{"\u00a9"} 2026 Software Kita Apa .namanya</footer>
     </div>
   );
 }
@@ -296,7 +298,8 @@ function LoginFlow() {
   const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const state = location.state as { registered?: boolean; from?: { pathname?: string } } | null;
+  const [remember, setRemember] = useState(false);
+  const state = location.state as { from?: { pathname?: string } } | null;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -315,13 +318,11 @@ function LoginFlow() {
   return (
     <AuthLayout>
       <div className={s.loginForm}>
-        <h1>{authCopy.login} <i className="serif">{authCopy.loginAccent}</i></h1>
-        {state?.registered && <p className={s.success} role="status">Akun berhasil dibuat. Masuk dengan email yang baru didaftarkan.</p>}
-        {(formError || auth.error) && <div className={s.error} role="alert">{formError || auth.error}</div>}
+        <h1 className={s.authHeading}>Selamat datang <i className="serif">kembali</i></h1>
         <form onSubmit={submit}>
-          <label className={s.field} htmlFor="login-email">
+          <label className={s.authField} htmlFor="login-email">
             <b>Email</b>
-            <span className={`${s.input} ${formError ? s.invalid : ""}`}>
+            <span className={`${s.authInput} ${formError ? s.authInvalid : ""}`}>
               <Mail aria-hidden="true" />
               <input
                 id="login-email"
@@ -332,13 +333,13 @@ function LoginFlow() {
                 value={email}
                 aria-invalid={Boolean(formError) || undefined}
                 required
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => { setEmail(event.target.value); setFormError(""); }}
               />
             </span>
           </label>
-          <label className={s.field} htmlFor="login-password">
+          <label className={s.authField} htmlFor="login-password">
             <b>Kata sandi</b>
-            <span className={`${s.input} ${formError ? s.invalid : ""}`}>
+            <span className={`${s.authInput} ${formError ? s.authInvalid : ""}`}>
               <Lock aria-hidden="true" />
               <input
                 id="login-password"
@@ -349,7 +350,7 @@ function LoginFlow() {
                 value={password}
                 aria-invalid={Boolean(formError) || undefined}
                 required
-                onChange={(event) => setPassword(event.target.value)}
+                onChange={(event) => { setPassword(event.target.value); setFormError(""); }}
               />
               <button
                 type="button"
@@ -361,18 +362,20 @@ function LoginFlow() {
               </button>
             </span>
           </label>
+          {formError && <p className={s.loginError} role="alert"><CircleAlert size={16} aria-hidden="true" />{formError}</p>}
           <div className={s.options}>
+            <label className={s.remember}><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />Ingat saya</label>
             <Link to="/lupa-password">Lupa kata sandi?</Link>
           </div>
           <button
             type="submit"
-            className={`${s.submit} flex items-center justify-center`}
+            className={`${s.authSubmit} flex items-center justify-center`}
             disabled={isSubmitting || auth.status === "loading"}
           >
             {auth.status === "loading" ? "Memulihkan sesi..." : isSubmitting ? "Memeriksa..." : "Masuk"}
           </button>
         </form>
-        <div className={s.switch}>Belum punya akun? <Link to="/register">Buat akun toko</Link></div>
+        <div className={s.authSwitch}>Belum punya akun? <Link to="/register">Buat Akun Toko</Link></div>
       </div>
     </AuthLayout>
   );
@@ -393,16 +396,26 @@ function RegisterFlow() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
+  const [storeName, setStoreName] = useState("");
+  const [category, setCategory] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState("");
   const [profileValidationAttempted, setProfileValidationAttempted] = useState(false);
+  const [passwordAttempted, setPasswordAttempted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const strength = getPasswordStrength(password);
   const strengthText = strength === 0 ? "Belum diisi" : strength === 1 ? "Lemah" : strength === 2 ? "Cukup" : "Kuat";
+  const passwordRules = [
+    { label: "Minimal 8 karakter", valid: password.length >= 8 },
+    { label: "Satu huruf kapital", valid: /[A-Z]/.test(password) },
+    { label: "Satu angka", valid: /\d/.test(password) },
+    { label: "Satu karakter khusus", valid: /[^A-Za-z0-9]/.test(password) },
+  ];
 
   function updateStep(nextStep: RegistrationStep) {
     setFormError("");
     setProfileValidationAttempted(false);
+    setPasswordAttempted(false);
     setStep(nextStep);
   }
 
@@ -422,24 +435,25 @@ function RegisterFlow() {
     }
 
     if (step === 2) {
-      if (password.length < 8 || password.length > 128) {
-        setFormError("Kata sandi harus terdiri dari 8 sampai 128 karakter.");
+      setPasswordAttempted(true);
+      if (!passwordRules.every((rule) => rule.valid)) {
         return;
       }
       setStep(3);
       return;
     }
 
-    if (!fullName.trim() || fullName.trim().length > 120) {
+    if (!fullName.trim() || fullName.trim().length > 120 || !storeName.trim() || !category) {
       setProfileValidationAttempted(true);
-      setFormError("Nama lengkap harus terdiri dari 1 sampai 120 karakter.");
+      setFormError("Lengkapi nama pemilik, nama toko, dan kategori toko.");
       return;
     }
 
     setIsSubmitting(true);
     try {
       await register({ fullName: fullName.trim(), email: email.trim(), password });
-      navigate("/login", { replace: true, state: { registered: true, email: email.trim() } });
+      await signIn(email.trim(), password);
+      navigate("/dashboard", { replace: true });
     } catch (error) {
       setFormError(getApiErrorMessage(error));
     } finally {
@@ -449,7 +463,7 @@ function RegisterFlow() {
 
   return (
     <AuthLayout>
-      <div className={s.registerForm}>
+      <div className={s.authForm}>
         <div className={s.registerStepTop}>
           {step === 1 ? (
             <Link to="/login" className={s.registerBack}><ArrowLeft size={15} aria-hidden="true" />Kembali ke halaman masuk</Link>
@@ -474,16 +488,16 @@ function RegisterFlow() {
           ))}
         </div>
         <h1 className={s.registerHeading}>
-          {step === 1 ? <>Buat akun <i className="serif">toko anda</i></> : step === 2 ? <>Amankan <i className="serif">akunmu</i></> : <>Lengkapi profil <i className="serif">akun</i></>}
+          {step === 1 ? <>Buat akun <i className="serif">toko anda</i></> : step === 2 ? <>Amankan <i className="serif">akunmu</i></> : <>Lengkapi profil <i className="serif">toko</i></>}
         </h1>
         <p className={s.registerDescription}>
-          {step === 1 ? "Masukkan email yang akan digunakan untuk masuk." : step === 2 ? "Buat kata sandi sepanjang 8 sampai 128 karakter." : "Masukkan nama lengkap sesuai profil akun."}
+          {step === 1 ? "Masukkan email aktif kamu untuk mulai." : step === 2 ? "Buat kata sandi minimal 8 karakter." : "Satu langkah lagi sebelum dashboard siap."}
         </p>
         <form onSubmit={submit} noValidate>
           {step === 1 && (
             <div className={s.registerField}>
               <label htmlFor="register-email">Email</label>
-              <div className={`${s.input} ${formError ? s.invalid : ""}`}>
+              <div className={`${s.authInput} ${formError ? s.authInvalid : ""}`}>
                 <Mail size={18} aria-hidden="true" />
                 <input
                   id="register-email"
@@ -506,17 +520,17 @@ function RegisterFlow() {
           {step === 2 && (
             <div className={s.registerField}>
               <label htmlFor="register-password">Password</label>
-              <div className={`${s.input} ${formError ? s.invalid : ""}`}>
+              <div className={s.authInput}>
                 <Lock size={18} aria-hidden="true" />
                 <input
                   id="register-password"
                   name="new-password"
                   type={showPassword ? "text" : "password"}
                   autoComplete="new-password"
-                  placeholder="Minimal 8 karakter"
+                  placeholder="Masukkan kata sandi"
                   value={password}
-                  aria-invalid={Boolean(formError) || undefined}
-                  aria-describedby={formError ? "register-error" : "register-password-hint"}
+                  aria-invalid={passwordAttempted && !passwordRules.every((rule) => rule.valid) || undefined}
+                  aria-describedby="register-password-hint"
                   required
                   onChange={(event) => {
                     setPassword(event.target.value);
@@ -533,34 +547,31 @@ function RegisterFlow() {
                   {showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
                 </button>
               </div>
-              <div
-                className={s.passwordStrength}
-                role="meter"
-                aria-label="Kekuatan password"
-                aria-valuemin={0}
-                aria-valuemax={3}
-                aria-valuenow={strength}
-                aria-valuetext={strengthText}
-                data-strength={strength}
-              >
+              <div className={s.passwordStrength} role="meter" aria-label="Kekuatan kata sandi" aria-valuemin={0} aria-valuemax={3} aria-valuenow={strength} aria-valuetext={strengthText} data-strength={strength}>
                 {[1, 2, 3].map((segment) => (
                   <span className={s.passwordStrengthSegment} data-active={strength >= segment} key={segment} />
                 ))}
               </div>
-              <p className={s.passwordHint} id="register-password-hint">Gunakan 8 sampai 128 karakter.</p>
+              <strong className={s.passwordStrengthLabel}>Kata Sandi {strengthText}</strong>
+              <div className={s.passwordRules} id="register-password-hint">
+                {passwordRules.map((rule) => {
+                  const failed = (password.length > 0 || passwordAttempted) && !rule.valid;
+                  return <div className={s.passwordRule} data-failed={failed} key={rule.label}><span className={s.ruleBox}><span className={s.ruleSymbol}>{rule.valid && <Check size={12} strokeWidth={3} />}</span></span><span>{rule.label}</span></div>;
+                })}
+              </div>
             </div>
           )}
           {step === 3 && (
             <div className={s.registerField}>
-              <label htmlFor="register-full-name">Nama lengkap</label>
-              <div className={`${s.input} ${profileValidationAttempted && !fullName.trim() ? s.invalid : ""}`}>
+              <label htmlFor="register-full-name">Nama lengkap pemilik</label>
+              <div className={`${s.authInput} ${profileValidationAttempted && !fullName.trim() ? s.authInvalid : ""}`}>
                 <User size={18} aria-hidden="true" />
                 <input
                   id="register-full-name"
                   name="fullName"
                   type="text"
                   autoComplete="name"
-                  placeholder="Nama lengkap"
+                  placeholder="Nama lengkap pemilik"
                   value={fullName}
                   maxLength={120}
                   aria-invalid={profileValidationAttempted && (!fullName.trim() || fullName.trim().length > 120) || undefined}
@@ -573,19 +584,31 @@ function RegisterFlow() {
                   }}
                 />
               </div>
+              <label htmlFor="register-store-name">Nama toko</label>
+              <div className={`${s.authInput} ${profileValidationAttempted && !storeName.trim() ? s.authInvalid : ""}`}>
+                <Store size={18} aria-hidden="true" />
+                <input id="register-store-name" name="storeName" autoComplete="organization" placeholder="Nama toko" value={storeName} maxLength={120} required onChange={(event) => { setStoreName(event.target.value); setFormError(""); }} />
+              </div>
+              <label htmlFor="register-category">Kategori toko</label>
+              <div className={`${s.authInput} ${profileValidationAttempted && !category ? s.authInvalid : ""}`}>
+                <Package size={18} aria-hidden="true" />
+                <select id="register-category" value={category} required onChange={(event) => { setCategory(event.target.value); setFormError(""); }}>
+                  <option value="">Pilih kategori toko</option><option value="sawit">sawit</option><option value="sembako">Sembako</option><option value="retail">Retail</option><option value="lainnya">Lainnya</option>
+                </select>
+              </div>
             </div>
           )}
           {formError && <p className={`${s.error} ${s.registerError}`} id="register-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{formError}</p>}
           <button
             type="submit"
-            className={`${s.submit} ${s.registerSubmit} flex items-center justify-center`}
+            className={`${s.authSubmit} flex items-center justify-center`}
             disabled={isSubmitting}
           >
-            {isSubmitting ? "Membuat akun..." : step === 3 ? "Buat akun" : "Lanjut"}
+            {isSubmitting ? "Membuat akun..." : step === 3 ? "Buat Akun Toko" : "Lanjut"}
           </button>
         </form>
         {step === 1 && (
-          <div className={s.registerSwitch}>Sudah punya akun? <Link to="/login">Masuk</Link></div>
+          <div className={s.authSwitch}>Sudah punya akun? <Link to="/login">Masuk</Link></div>
         )}
       </div>
     </AuthLayout>
