@@ -51,3 +51,11 @@ pub struct StoreEnvelope {
 pub struct UpdateStoreRequest {
     pub name: String,
 }
+
+/// Request pembuatan toko oleh user terautentikasi.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateStoreRequest {
+    pub name: String,
+    pub category_id: i16,
+}

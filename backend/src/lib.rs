@@ -9,5 +9,6 @@ pub mod db;
 pub mod domain;
 pub mod env;
 pub mod logging;
+pub mod orders;
 pub mod stores;
 pub mod users;

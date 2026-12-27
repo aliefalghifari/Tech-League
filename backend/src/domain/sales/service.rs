@@ -1,6 +1,6 @@
 //! Service pesanan: create/list/detail/update dengan transaksi dan efek stok.
 
-use postgres::{Client, GenericClient, Row};
+use postgres::{Client, GenericClient, Row, Transaction};
 use serde_json::{Map, Value, json};
 
 use crate::domain::DomainError;
@@ -119,8 +119,8 @@ fn fetch_order<C: GenericClient>(
     Ok(Some(Value::Object(object)))
 }
 
-pub fn list_orders(
-    client: &mut Client,
+pub fn list_orders<C: GenericClient>(
+    client: &mut C,
     store_id: &str,
     page: i64,
     limit: i64,
@@ -191,24 +191,37 @@ pub fn create_order(
     store_id: &str,
     input: NewOrder,
 ) -> Result<Value, DomainError> {
+    let mut tx = client.transaction().map_err(DomainError::from)?;
+    let order = create_order_in_tx(&mut tx, store_id, input)?;
+    tx.commit().map_err(DomainError::from)?;
+    Ok(order)
+}
+
+/// Variasi `create_order` yang berjalan di dalam transaksi pemanggil
+/// (dipakai runtime Axum agar lock otorisasi dan mutasi order atomik).
+pub fn create_order_in_tx<C: GenericClient>(
+    client: &mut C,
+    store_id: &str,
+    input: NewOrder,
+) -> Result<Value, DomainError> {
     struct ResolvedItem {
         product_id: String,
         quantity: i32,
         unit_price: i64,
     }
 
-    let mut tx = client.transaction().map_err(DomainError::from)?;
     // Kunci baris toko agar penomoran order unik per toko tanpa advisory hash global.
-    tx.query_one(
-        "SELECT 1 FROM stores WHERE id = $1::text::uuid FOR UPDATE",
-        &[&store_id],
-    )
-    .map_err(DomainError::from)?;
+    client
+        .query_one(
+            "SELECT 1 FROM stores WHERE id = $1::text::uuid FOR UPDATE",
+            &[&store_id],
+        )
+        .map_err(DomainError::from)?;
 
     let mut resolved = Vec::with_capacity(input.items.len());
     let mut total_amount: i64 = 0;
     for item in &input.items {
-        let row = tx
+        let row = client
             .query_opt(
                 "SELECT sku, price, is_active
                  FROM products
@@ -241,7 +254,7 @@ pub fn create_order(
         });
     }
 
-    let next_number: i64 = tx
+    let next_number: i64 = client
         .query_one(
             "SELECT COALESCE(MAX(substring(order_number FROM '^INV-([0-9]+)$')::bigint), 0) + 1 AS next_number
              FROM orders WHERE store_id = $1::text::uuid",
@@ -252,7 +265,7 @@ pub fn create_order(
         .map_err(|err| DomainError::internal(format!("kolom next_number: {err}")))?;
     let order_number = format!("INV-{next_number}");
 
-    let order_row = tx
+    let order_row = client
         .query_one(
             "INSERT INTO orders (store_id, order_number, customer_name, customer_phone,
                                  customer_address, total_amount, notes)
@@ -272,27 +285,27 @@ pub fn create_order(
     let order_id = row_string(&order_row, "id")?;
 
     for item in &resolved {
-        tx.execute(
-            "INSERT INTO order_items (order_id, product_id, quantity, unit_price)
-             VALUES ($1::text::uuid, $2::text::uuid, $3, $4)",
-            &[
-                &order_id,
-                &item.product_id,
-                &item.quantity,
-                &item.unit_price,
-            ],
-        )
-        .map_err(DomainError::from)?;
+        client
+            .execute(
+                "INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+                 VALUES ($1::text::uuid, $2::text::uuid, $3, $4)",
+                &[
+                    &order_id,
+                    &item.product_id,
+                    &item.quantity,
+                    &item.unit_price,
+                ],
+            )
+            .map_err(DomainError::from)?;
     }
 
-    let order = fetch_order(&mut tx, store_id, &order_id)?
+    let order = fetch_order(client, store_id, &order_id)?
         .ok_or_else(|| DomainError::internal("pesanan baru tidak ditemukan"))?;
-    tx.commit().map_err(DomainError::from)?;
     Ok(order)
 }
 
-pub fn order_detail(
-    client: &mut Client,
+pub fn order_detail<C: GenericClient>(
+    client: &mut C,
     store_id: &str,
     order_id: &str,
 ) -> Result<Option<Value>, DomainError> {
@@ -306,11 +319,25 @@ pub fn update_order(
     order_id: &str,
     input: UpdateOrder,
 ) -> Result<Value, DomainError> {
+    let mut tx = client.transaction().map_err(DomainError::from)?;
+    let order = update_order_in_tx(&mut tx, store_id, user_id, order_id, input)?;
+    tx.commit().map_err(DomainError::from)?;
+    Ok(order)
+}
+
+/// Variasi `update_order` yang berjalan di dalam transaksi pemanggil yang sudah
+/// memegang lock otorisasi (`users` → `store_members`).
+pub fn update_order_in_tx(
+    tx: &mut Transaction<'_>,
+    store_id: &str,
+    user_id: &str,
+    order_id: &str,
+    input: UpdateOrder,
+) -> Result<Value, DomainError> {
     let (notes_sent, notes_value) = match input.notes {
         Some(value) => (true, value),
         None => (false, None),
     };
-    let mut tx = client.transaction().map_err(DomainError::from)?;
     let row = tx
         .query_opt(
             "SELECT status, payment_status
@@ -370,7 +397,7 @@ pub fn update_order(
             }
             aggregated.push((product_id, quantity as i32));
         }
-        inventory::deduct_for_sale(&mut tx, store_id, user_id, order_id, &aggregated)?;
+        inventory::deduct_for_sale(tx, store_id, user_id, order_id, &aggregated)?;
     }
 
     tx.execute(
@@ -396,13 +423,12 @@ pub fn update_order(
         // Pembayaran dianggap aktual bila order sudah paid sebelum completion
         // atau menjadi paid pada transisi yang sama.
         let create_inflow = current_payment == "paid" || new_payment == "paid";
-        finance::record_order_completion(&mut tx, store_id, user_id, order_id, create_inflow)?;
+        finance::record_order_completion(tx, store_id, user_id, order_id, create_inflow)?;
     } else if current_status == "completed" && mark_paid {
-        finance::record_order_payment_inflow(&mut tx, store_id, user_id, order_id)?;
+        finance::record_order_payment_inflow(tx, store_id, user_id, order_id)?;
     }
 
-    let order = fetch_order(&mut tx, store_id, order_id)?
+    let order = fetch_order(tx, store_id, order_id)?
         .ok_or_else(|| DomainError::internal("pesanan tidak ditemukan setelah update"))?;
-    tx.commit().map_err(DomainError::from)?;
     Ok(order)
 }

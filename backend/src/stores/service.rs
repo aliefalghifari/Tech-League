@@ -8,7 +8,10 @@
 //! dan membangun `StoreContext` hanya dari keanggotaan yang diverifikasi
 //! database.
 
+use postgres::Transaction;
+
 use crate::domain::DomainError;
+use crate::domain::repository::{row_bool, row_string};
 use crate::users::model::{StoreMembership, StoreRole, User};
 use crate::users::validation::is_uuid;
 
@@ -22,9 +25,13 @@ pub const MAX_STORE_NAME_CHARS: usize = 120;
 
 const VIEW_STORE_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
 const MANAGE_STORE_ROLES: &[StoreRole] = &[StoreRole::Owner];
-// Asumsi AXUM-09: pembacaan pesanan dibutuhkan operasional toko, jadi `owner`
-// dan `staff` sama-sama diizinkan; tidak ada operasi mutasi pesanan di tiket ini.
+// Matriks MVP AXUM-10: operasi baca operasional boleh `owner` dan `staff`;
+// mutasi pesanan (create/update) hanya `owner` karena menyentuh stok dan
+// pencatatan finansial. Keputusan produk dapat melonggarkan `staff` bila perlu.
+const LIST_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+const CREATE_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner];
 const VIEW_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+const UPDATE_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner];
 
 /// Operasi toko yang membutuhkan pemeriksaan role toko.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +40,14 @@ pub enum StoreAction {
     ViewStore,
     /// Mengubah data toko: hanya `owner`.
     ManageStore,
-    /// Membaca pesanan toko: diizinkan untuk `owner` dan `staff`.
+    /// Menampilkan daftar pesanan toko: diizinkan untuk `owner` dan `staff`.
+    ListOrders,
+    /// Membuat pesanan baru: hanya `owner`.
+    CreateOrder,
+    /// Membaca detail pesanan toko: diizinkan untuk `owner` dan `staff`.
     ViewOrder,
+    /// Mengubah status/pembayaran/catatan pesanan: hanya `owner`.
+    UpdateOrder,
 }
 
 /// Daftar role yang diizinkan untuk sebuah operasi toko.
@@ -42,7 +55,10 @@ pub fn allowed_roles(action: StoreAction) -> &'static [StoreRole] {
     match action {
         StoreAction::ViewStore => VIEW_STORE_ROLES,
         StoreAction::ManageStore => MANAGE_STORE_ROLES,
+        StoreAction::ListOrders => LIST_ORDER_ROLES,
+        StoreAction::CreateOrder => CREATE_ORDER_ROLES,
         StoreAction::ViewOrder => VIEW_ORDER_ROLES,
+        StoreAction::UpdateOrder => UPDATE_ORDER_ROLES,
     }
 }
 
@@ -244,6 +260,60 @@ impl<'a> StoreAuthorizationService<'a> {
         }
     }
 
+    /// Verifikasi keanggotaan/role di dalam transaksi pemanggil dengan urutan
+    /// lock `users` (`FOR SHARE`) → `store_members` (`FOR UPDATE`).
+    ///
+    /// Dipakai operasi order AXUM-10 agar authorization dan mutasi/query order
+    /// berada dalam transaksi yang sama; tidak ada cache membership/role.
+    pub fn authorize_locked(
+        tx: &mut Transaction<'_>,
+        user_id: &str,
+        store_id: &str,
+        action: StoreAction,
+    ) -> Result<StoreContext, DomainError> {
+        let store_id = validate_store_id(store_id)?;
+        if !is_uuid(user_id) {
+            return Err(inactive_user_error());
+        }
+        let user_row = tx
+            .query_opt(
+                "SELECT is_active FROM users WHERE id = $1::text::uuid FOR SHARE",
+                &[&user_id],
+            )
+            .map_err(DomainError::from)?;
+        let Some(user_row) = user_row else {
+            return Err(inactive_user_error());
+        };
+        if !row_bool(&user_row, "is_active")? {
+            return Err(inactive_user_error());
+        }
+
+        let membership_row = tx
+            .query_opt(
+                "SELECT role
+                 FROM store_members
+                 WHERE user_id = $1::text::uuid AND store_id = $2::text::uuid
+                 FOR UPDATE",
+                &[&user_id, &store_id],
+            )
+            .map_err(DomainError::from)?;
+        let Some(membership_row) = membership_row else {
+            // Non-member dan toko yang tidak ada sama-sama 404 (anti-enumerasi).
+            return Err(store_not_found_error());
+        };
+        let raw_role = row_string(&membership_row, "role")?;
+        let role = StoreRole::parse(&raw_role)
+            .ok_or_else(|| DomainError::internal("role keanggotaan toko tidak valid"))?;
+        if !role_allows(role, action) {
+            return Err(role_denied_error());
+        }
+        Ok(StoreContext {
+            user_id: user_id.to_owned(),
+            store_id: store_id.to_owned(),
+            role,
+        })
+    }
+
     /// Baca pesanan dengan batas `store_id`; pesanan toko lain/tidak ada → 404.
     pub async fn get_order(
         &self,
@@ -357,14 +427,23 @@ mod tests {
     fn role_matrix_separates_owner_and_staff() {
         assert!(role_allows(StoreRole::Owner, StoreAction::ViewStore));
         assert!(role_allows(StoreRole::Owner, StoreAction::ManageStore));
+        assert!(role_allows(StoreRole::Owner, StoreAction::ListOrders));
+        assert!(role_allows(StoreRole::Owner, StoreAction::CreateOrder));
         assert!(role_allows(StoreRole::Owner, StoreAction::ViewOrder));
+        assert!(role_allows(StoreRole::Owner, StoreAction::UpdateOrder));
         assert!(role_allows(StoreRole::Staff, StoreAction::ViewStore));
         assert!(!role_allows(StoreRole::Staff, StoreAction::ManageStore));
+        assert!(role_allows(StoreRole::Staff, StoreAction::ListOrders));
+        assert!(!role_allows(StoreRole::Staff, StoreAction::CreateOrder));
         assert!(role_allows(StoreRole::Staff, StoreAction::ViewOrder));
+        assert!(!role_allows(StoreRole::Staff, StoreAction::UpdateOrder));
         for action in [
             StoreAction::ViewStore,
             StoreAction::ManageStore,
+            StoreAction::ListOrders,
+            StoreAction::CreateOrder,
             StoreAction::ViewOrder,
+            StoreAction::UpdateOrder,
         ] {
             for role in [StoreRole::Owner, StoreRole::Staff] {
                 assert_eq!(

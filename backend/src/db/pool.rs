@@ -34,6 +34,20 @@ pub struct PgPool {
     inner: Arc<PgPoolInner>,
 }
 
+impl Drop for PgPoolInner {
+    fn drop(&mut self) {
+        let clients = match self.state.get_mut() {
+            Ok(state) => std::mem::take(&mut state.idle),
+            Err(poisoned) => std::mem::take(&mut poisoned.into_inner().idle),
+        };
+        if !clients.is_empty() {
+            // `postgres::Client::drop` menjalankan runtime internalnya; drop di
+            // thread std terpisah agar aman saat pool dilepas dari runtime Tokio.
+            let _ = std::thread::spawn(move || drop(clients)).join();
+        }
+    }
+}
+
 impl PgPool {
     pub fn new(database_url: impl Into<String>, config: PoolConfig) -> Self {
         let max_size = config.max_size.max(1);

@@ -75,10 +75,10 @@ Response list:
 | GET | `/inventory` | ✔ | Daftar stok |
 | POST | `/inventory/{productId}/movements` | ✔ | Sesuaikan stok |
 | GET | `/inventory/{productId}/movements` | ✔ | Riwayat pergerakan stok |
-| GET | `/orders` | ✔ | Daftar pesanan |
-| POST | `/orders` | ✔ | Buat pesanan |
-| GET | `/orders/{id}` | ✔ | Detail pesanan |
-| PATCH | `/orders/{id}` | ✔ | Ubah status/pembayaran/catatan |
+| GET | `/orders` | ✔ | **Legacy server sinkron** (bukan runtime Axum aktif): daftar pesanan |
+| POST | `/orders` | ✔ | **Legacy server sinkron**: buat pesanan |
+| GET | `/orders/{id}` | ✔ | **Legacy server sinkron**: detail pesanan |
+| PATCH | `/orders/{id}` | ✔ | **Legacy server sinkron**: ubah status/pembayaran/catatan |
 | GET | `/qc-sops` | ✔ | Daftar SOP QC |
 | POST | `/qc-sops` | ✔ | Buat SOP QC |
 | GET | `/qc-sops/{id}` | ✔ | Detail SOP QC + item |
@@ -90,6 +90,11 @@ Response list:
 | POST | `/qc-inspections/{id}/reinspect` | ✔ | Buat inspeksi ulang dari yang gagal |
 | GET | `/stores/{storeId}` | anggota toko | Detail toko + role toko (`owner`/`staff`, AXUM-07/09; non-member `404`) |
 | PATCH | `/stores/{storeId}` | owner toko | Ubah nama toko (AXUM-07/09; non-member `404`) |
+| POST | `/stores` | user terautentikasi | Buat toko + membership `owner` + default finansial secara atomik (AXUM-10) |
+| GET | `/stores/{storeId}/orders` | anggota toko | Daftar pesanan toko (AXUM-10; nested `storeId`) |
+| POST | `/stores/{storeId}/orders` | owner toko | Buat pesanan (AXUM-10) |
+| GET | `/stores/{storeId}/orders/{orderId}` | anggota toko | Detail pesanan (AXUM-10) |
+| PATCH | `/stores/{storeId}/orders/{orderId}` | owner toko | Ubah status/pembayaran/catatan + efek stok/finansial (AXUM-10) |
 
 ---
 
@@ -275,44 +280,77 @@ Objek `Order`:
 }
 ```
 
-### `GET /orders` (auth)
-Query: `status`, `paymentStatus`, `search` (cocok `orderNumber`/`customerName`), `page`, `limit`. Urut `createdAt` menurun.
-Item list memuat ringkasan order tanpa `items` (sertakan `itemCount`).
+### Runtime aktif Axum (AXUM-10)
 
-### `POST /orders` (auth)
+Empat route pesanan aktif di router Axum memakai `AuthenticatedUser` (JWT Bearer) dan nested `storeId` di path:
+
+- `GET /api/v1/stores/{storeId}/orders`
+- `POST /api/v1/stores/{storeId}/orders`
+- `GET /api/v1/stores/{storeId}/orders/{orderId}`
+- `PATCH /api/v1/stores/{storeId}/orders/{orderId}`
+
+`storeId` dan `orderId` hanya diambil dari path URL. Tenant dan role toko **tidak** diambil dari body, query, JWT, maupun frontend; role selalu dibaca ulang dari `store_members` di database tanpa cache. Body request memakai `deny_unknown_fields`: field asing (mis. `storeId`, `role`) ditolak `400 VALIDATION_ERROR`. Query string hanya membaca parameter yang didokumentasikan; parameter lain seperti `?storeId=...` diabaikan dan tidak mengganti tenant.
+
+**Matriks permission order**
+
+| Operasi | Method & path | `owner` | `staff` | Bukan anggota |
+| --- | --- | --- | --- | --- |
+| Daftar pesanan (`ListOrders`) | `GET /stores/{storeId}/orders` | ✔ | ✔ | `404 NOT_FOUND` |
+| Buat pesanan (`CreateOrder`) | `POST /stores/{storeId}/orders` | ✔ | `403 FORBIDDEN` | `404 NOT_FOUND` |
+| Detail pesanan (`ViewOrder`) | `GET /stores/{storeId}/orders/{orderId}` | ✔ | ✔ | `404 NOT_FOUND` |
+| Ubah pesanan (`UpdateOrder`) | `PATCH /stores/{storeId}/orders/{orderId}` | ✔ | `403 FORBIDDEN` | `404 NOT_FOUND` |
+
+`POST`/`PATCH` order dibatasi untuk `owner` karena dapat mengubah stok dan mencatat efek finansial. Pemanggil non-member terhadap `storeId` target selalu menerima `404 NOT_FOUND` (toko ada maupun tidak; anti-enumerasi). Anggota dengan role tanpa permission menerima `403 FORBIDDEN`. Pesanan yang tidak ada atau milik toko lain juga `404 NOT_FOUND`.
+
+**Isolasi tenant dan mitigasi TOCTOU**
+
+- Setiap query daftar/detail/update pesanan dibatasi `store_id` target di SQL; order milik toko lain tidak pernah diambil berdasarkan `orderId` saja lalu diperiksa tenant setelahnya.
+- Setiap operasi order (termasuk list, detail, dan transisi non-completion) membuka transaksi PostgreSQL dan memverifikasi otorisasi di dalam transaksi yang sama sebelum query/mutasi: lock `users` (`FOR SHARE`) → `store_members` (`FOR UPDATE`) → query/mutasi order. Role diperiksa terhadap matriks di atas di dalam transaksi.
+- Konsekuensi konkurensi: pencabutan membership, demosi role, atau deaktivasi akun yang commit lebih dulu membuat operasi order ditolak (`404 NOT_FOUND` untuk non-member, `403 FORBIDDEN` untuk role tidak berizin, `401 UNAUTHENTICATED` untuk akun nonaktif) tanpa mutasi. Jika operasi order memperoleh lock lebih dulu, operasi selesai dan commit sebelum perubahan membership/role berlaku.
+- Efek stok dan finansial order berada dalam transaksi yang sama dengan perubahan order; kegagalan salah satu langkah me-rollback seluruh perubahan.
+
+### `GET /stores/{storeId}/orders` (JWT + anggota toko `owner`/`staff`)
+Query: `status`, `paymentStatus`, `search` (cocok `orderNumber`/`customerName`), `page`, `limit`. Urut `createdAt` menurun. Item list memuat ringkasan order tanpa `items` (sertakan `itemCount` = total `quantity`).
+`200`: `{ "data": [...], "meta": { "page", "limit", "total" } }`.
+Error: `400 VALIDATION_ERROR` (`storeId`/query tidak valid) · `401 UNAUTHENTICATED` (tanpa/token invalid/akun nonaktif) · `404 NOT_FOUND` (bukan anggota toko atau toko tidak ada).
+
+### `POST /stores/{storeId}/orders` (JWT + `owner` toko)
 Request: `{ "customerName", "customerPhone"?, "customerAddress"?, "notes"?, "items": [{ "productId", "quantity", "unitPrice"? }] }`
-- `items`: 1–100 baris; `quantity` integer ≥ 1; `productId` harus produk toko (boleh nonaktif? **tidak** — harus `isActive = true`, jika tidak → `400 VALIDATION_ERROR`).
+- `customerName` wajib, trim 1–120 karakter; `customerPhone` opsional 5–30 karakter; `customerAddress` opsional maks. 500 karakter; `notes` opsional maks. 1000 karakter. Field asing ditolak `400 VALIDATION_ERROR`.
+- `items`: 1–100 baris; `quantity` integer ≥ 1; `productId` harus produk toko (`isActive = true`, jika tidak → `400 VALIDATION_ERROR`/`404 NOT_FOUND` untuk produk toko lain).
 - `unitPrice` default = `products.price` saat ini; jika dikirim harus integer ≥ 0.
 - `totalAmount` dihitung server = jumlah `lineTotal`.
-- `orderNumber` dibuat server, format `INV-<angka>` (unik per toko). Status awal `pending`, pembayaran `unpaid`.
-- Tidak mengubah stok.
+- `orderNumber` dibuat server, format `INV-<angka>` (unik per toko). Status awal `pending`, pembayaran `unpaid`. Tidak mengubah stok.
 
-`201`: `Order`. `400` · `404 NOT_FOUND` (produk tidak ada/bukan milik toko).
+`201`: `Order`. Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `403 FORBIDDEN` (staff) · `404 NOT_FOUND` (bukan anggota, toko/produk tidak ada, produk toko lain) · `409 CONFLICT` (mis. `orderNumber`/SKU bentrok).
 
-### `GET /orders/{id}` (auth)
-`200`: `Order`. `404`.
+### `GET /stores/{storeId}/orders/{orderId}` (JWT + anggota toko `owner`/`staff`)
+`200`: `Order`. Error: `400 VALIDATION_ERROR` (UUID path tidak valid) · `401 UNAUTHENTICATED` · `404 NOT_FOUND` (bukan anggota, toko tidak ada, atau pesanan tidak ada/milik toko lain).
 
-### `PATCH /orders/{id}` (auth)
-Request: subset `{ "status"?, "paymentStatus"?, "notes"? }`.
+### `PATCH /stores/{storeId}/orders/{orderId}` (JWT + `owner` toko)
+Request: subset `{ "status"?, "paymentStatus"?, "notes"? }`. Field asing ditolak `400 VALIDATION_ERROR`; `status`/`paymentStatus` bernilai `null` atau di luar enum ditolak `400`; `notes: null` menghapus catatan.
 - `status` hanya transisi yang diizinkan di atas; selain itu `409 INVALID_TRANSITION`.
 - `paymentStatus`: `unpaid` → `paid` (server set `paidAt = now`), `paid` → `refunded` (`paidAt` dipertahankan); selain itu `409 INVALID_TRANSITION`.
-- **Efek stok**: saat transisi status ke `shipped`, server membuat `stock_movements` `reason = 'sale'`, `delta = -quantity` per item (`reference_type = 'order'`, `reference_id = order.id`, `created_by` = user). Jika stok salah satu item kurang → `409 INSUFFICIENT_STOCK` dan **seluruh perubahan dibatalkan** (transaksi DB, status tidak berubah).
+- **Efek stok**: saat transisi status ke `shipped`, server membuat `stock_movements` `reason = 'sale'`, `delta = -quantity` per item (`reference_type = 'order'`, `reference_id = order.id`, `created_by` = user). Trigger `stock_movements_integrity` (migration `0010_stock_movement_actor_store_members.sql`) memvalidasi `created_by` melalui `store_members` toko produk (dengan fallback kompatibilitas untuk data legacy yang masih memakai `users.store_id`; runtime Axum tidak membaca kolom legacy itu). Jika stok salah satu item kurang → `409 INSUFFICIENT_STOCK` dan **seluruh perubahan dibatalkan** (transaksi DB, status tidak berubah).
 - **Efek finansial (FIN-02)**: seluruh efek berada dalam transaksi yang sama dengan perubahan order (gagal salah satu → rollback total).
   - Saat transisi status menjadi `completed`, server mencatat satu `financial_transactions` `transaction_type = 'income'`, `source_type = 'order_completion'`, `order_id = order.id`, `amount = order.totalAmount` tersimpan, `status = 'posted'`, `occurred_at` = waktu transisi, memakai kategori income default aktif milik toko. Order dengan `totalAmount = 0` ditolak `409 INVALID_TRANSITION` dan seluruh PATCH rollback.
   - Cash inflow hanya untuk pembayaran aktual (`direction = 'inflow'`) pada akun default aktif milik toko, sebesar nilai pendapatan order dan `occurred_at = order.paidAt`:
     - order sudah `paid` sebelum completion atau menjadi `paid` pada PATCH completion yang sama → income transaction + cash movement dibuat bersama saat completion;
     - completion saat order masih `unpaid` → hanya income transaction;
     - order yang sudah `completed` lalu `unpaid` → `paid` → hanya cash movement (tanpa income transaction kedua).
-  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut; selain itu → `401 UNAUTHENTICATED` (akun nonaktif) / `403 FORBIDDEN` (bukan anggota) dan seluruh PATCH rollback. Kategori income default atau akun default yang tidak ada/tidak aktif/tidak unik → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` per order dan maksimal satu cash movement inflow per order; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`.
+  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut. Pada route Axum, non-member sudah ditolak `404 NOT_FOUND` oleh authorization layer sebelum domain dipanggil, staff ditolak `403 FORBIDDEN`, dan akun nonaktif `401 UNAUTHENTICATED`; seluruh PATCH rollback. Kategori income default atau akun default yang tidak ada/tidak aktif/tidak unik → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` per order dan maksimal satu cash movement inflow per order; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`.
   - Refund (`paid` → `refunded`) belum memiliki accounting reversal: perilaku transisi pembayaran tidak berubah dan baris finansial yang sudah tercatat tidak diubah/dihapus (keputusan refund accounting masih terbuka).
 - `notes` boleh diubah kapan saja.
-`200`: `Order`. `400` · `401` · `403` · `404` · `409 INVALID_TRANSITION` · `409 INSUFFICIENT_STOCK` · `409 CONFLICT`.
+`200`: `Order`. Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `403 FORBIDDEN` (staff) · `404 NOT_FOUND` (bukan anggota, toko/pesanan tidak ada, pesanan toko lain) · `409 INVALID_TRANSITION` · `409 INSUFFICIENT_STOCK` · `409 CONFLICT`.
+
+### Legacy server sinkron (bukan runtime aktif)
+Route `/api/v1/orders*` (tanpa nested `storeId`) hanya ada di server sinkron legacy yang dipertahankan untuk test; binary utama tidak menjalankannya. Kontrak legacy memakai token sesi opaque terikat `store_id` dan semantik order/stok/finansial yang sama; client baru wajib memakai route Axum `/api/v1/stores/{storeId}/orders*` di atas.
 
 ---
 
 ## Catatan FIN-02 — Pencatatan Pendapatan Order
 
-Implementasi backend mengikuti aturan di atas tanpa endpoint baru. Konfigurasi default finansial per toko berasal dari migration `0009_financial_order_income_defaults.sql`: kolom `is_default` + unique partial index per toko/tipe (kategori) dan per toko (akun), backfill kategori sistem `Penjualan` (income) dan akun `Kas` (cash) untuk toko yang sudah ada, serta `financial_cash_movements.idempotency_key` unik untuk inflow order (`order:<orderId>:completion:inflow`). Toko baru wajib dibuat bersama default tersebut dalam transaksi pembuatan toko yang sama melalui `domain::finance::provision_store_defaults`; belum ada endpoint pembuatan toko pada model auth baru sehingga provisioning untuk toko baru belum terpasang di jalur HTTP.
+Implementasi backend mengikuti aturan di atas tanpa endpoint baru di luar route order/store. Konfigurasi default finansial per toko berasal dari migration `0009_financial_order_income_defaults.sql`: kolom `is_default` + unique partial index per toko/tipe (kategori) dan per toko (akun), backfill kategori sistem `Penjualan` (income) dan akun `Kas` (cash) untuk toko yang sudah ada, serta `financial_cash_movements.idempotency_key` unik untuk inflow order (`order:<orderId>:completion:inflow`). Toko baru yang dibuat lewat runtime Axum harus melalui `POST /api/v1/stores`; handler memanggil `domain::finance::provision_store_defaults` di dalam transaksi yang sama dengan pembuatan toko dan membership `owner`, sehingga toko baru langsung memiliki kategori `Penjualan` dan akun `Kas` default. Registrasi publik (`POST /api/v1/auth/register`) tidak membuat toko/default secara implisit. Toko yang dibuat lewat jalur legacy di luar `POST /api/v1/stores` tidak otomatis mendapat default dan completion akan ditolak `409 CONFLICT` sampai default diprovisi.
 
 ---
 
@@ -420,7 +458,7 @@ Request: `{ "checks"?: [{ "id": "check-uuid", "passed": true, "note"?: "..." }],
 
 ## Endpoint AuthN & User Management (AXUM-06 — PostgreSQL)
 
-Status: **aktif dan persisten di PostgreSQL**. Endpoint ini terdaftar di router Axum (`GET /health` + `/api/v1/auth/*` + `/api/v1/users/*` + `/api/v1/stores/{storeId}`) dan memakai `SqlxPool` bersama yang dibuat sekali saat startup (`AppState::from_config`) dengan `PostgresUserRepository`, `PostgresStoreMembershipRepository`, dan `PostgresStoreRepository`. Pool memakai TLS wajib `VerifyFull` (AXUM-05); kegagalan koneksi/TLS membuat startup gagal, tanpa fallback in-memory pada jalur production. Skema pengguna berasal dari `0004_users_auth_and_store_members.sql`; refresh session dari `0005_refresh_sessions.sql` (aman diterapkan pada Supabase yang sudah memiliki tabel `refresh_sessions`). Implementasi store-scoped lama (`register` dengan `storeName`/`storeCategoryCode`, token opaque + sesi DB) tetap dipertahankan di server sinkron legacy untuk test. Pada binary utama (`axum::serve`), path `/api/v1/auth/*` mengikuti kontrak bagian ini.
+Status: **aktif dan persisten di PostgreSQL**. Endpoint ini terdaftar di router Axum (`GET /health` + `/api/v1/auth/*` + `/api/v1/users/*` + `/api/v1/stores` + `/api/v1/stores/{storeId}` + nested `/api/v1/stores/{storeId}/orders*`) dan memakai `SqlxPool` bersama yang dibuat sekali saat startup (`AppState::from_config`) dengan `PostgresUserRepository`, `PostgresStoreMembershipRepository`, dan `PostgresStoreRepository`. Pool memakai TLS wajib `VerifyFull` (AXUM-05); kegagalan koneksi/TLS membuat startup gagal, tanpa fallback in-memory pada jalur production. Skema pengguna berasal dari `0004_users_auth_and_store_members.sql`; refresh session dari `0005_refresh_sessions.sql` (aman diterapkan pada Supabase yang sudah memiliki tabel `refresh_sessions`). Implementasi store-scoped lama (`register` dengan `storeName`/`storeCategoryCode`, token opaque + sesi DB) tetap dipertahankan di server sinkron legacy untuk test. Pada binary utama (`axum::serve`), path `/api/v1/auth/*` mengikuti kontrak bagian ini.
 
 Pemisahan role:
 - **Platform-level role** (`platformRole`): hanya `user` atau `admin`. Registrasi publik selalu `user`; client tidak dapat mengirim role lewat body.
@@ -494,7 +532,7 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 - Endpoint legacy `/auth/register` dan `/auth/login` (store-scoped) tetap memakai kontrak lama di server sinkron.
 - Logout tidak mencabut access token JWT yang masih berlaku sampai expiration (stateless MVP); refresh session dicabut dan cookie dihapus.
 - Frontend masih mock/read-only dan belum memanggil API ini; penghapusan access token di sisi frontend saat logout menjadi tanggung jawab pemilik frontend.
-- Belum ada endpoint registrasi toko, undangan staf, atau manajemen anggota toko (di luar scope AXUM-07); keanggotaan saat ini diisi lewat SQL/repository/admin terpisah.
+- Endpoint pembuatan toko eksplisit `POST /api/v1/stores` tersedia sejak AXUM-10; undangan staf dan manajemen anggota toko (ubah/hapus role) belum ada sehingga keanggotaan selain owner toko baru masih diisi lewat SQL/repository/admin terpisah.
 - Access token JWT tidak memuat role toko; role toko selalu dibaca ulang dari `store_members` pada setiap request (perubahan/penghapusan membership langsung berlaku).
 
 ---
@@ -503,17 +541,37 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 
 Fondasi otorisasi toko membaca keanggotaan dari tabel `store_members` (SQLx, query parameterized) berdasarkan `(user_id, store_id)` dan role toko (`owner`/`staff`). Pemeriksaan dilakukan di backend pada setiap request: `AuthenticatedUser` memvalidasi JWT dan akun platform terlebih dahulu, lalu authorization layer memeriksa keanggotaan/role toko. Tidak ada pembacaan `users.role`/`users.store_id` legacy untuk keputusan ini. `platformRole = "admin"` **tidak** otomatis menjadi `owner`/`staff` toko mana pun; admin tetap harus punya baris `store_members` yang sah.
 
-Aturan role toko per operasi (AXUM-09):
-- `owner`: membaca detail toko dan mengubah data toko (`PATCH`).
-- `staff`: hanya membaca detail toko.
-- Membaca pesanan toko (`ViewOrder`, fondasi repository AXUM-09; belum ada endpoint HTTP order): `owner` dan `staff` diizinkan sebagai asumsi operasional paling sempit; tidak ada operasi mutasi pesanan yang ditambahkan pada tiket ini.
-- Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH`) → `403 FORBIDDEN`.
-- `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi.
+Aturan role toko per operasi (AXUM-09/AXUM-10):
+- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), serta seluruh operasi pesanan (list, create, detail, update).
+- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko.
+- `POST /stores`: tidak membutuhkan role toko yang sudah ada; setiap user aktif terautentikasi dapat membuat toko baru dan otomatis menjadi `owner` toko tersebut.
+- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`.
+- Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH` toko atau create/update pesanan) → `403 FORBIDDEN`.
+- `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi. Pembuatan toko lewat `POST /stores` selalu membuat role `owner` untuk pemanggil; role tidak dapat dikirim di body.
 
 | Method | Path | Auth | Ringkasan |
 | --- | --- | --- | --- |
+| POST | `/stores` | JWT (user aktif) | Buat toko + membership `owner` + default finansial secara atomik (AXUM-10) |
 | GET | `/stores/{storeId}` | JWT + anggota toko (`owner`/`staff`) | Detail toko + role keanggotaan pemanggil |
 | PATCH | `/stores/{storeId}` | JWT + `owner` toko | Ubah nama toko |
+| GET | `/stores/{storeId}/orders` | JWT + anggota toko (`owner`/`staff`) | Daftar pesanan toko (AXUM-10) |
+| POST | `/stores/{storeId}/orders` | JWT + `owner` toko | Buat pesanan (AXUM-10) |
+| GET | `/stores/{storeId}/orders/{orderId}` | JWT + anggota toko (`owner`/`staff`) | Detail pesanan (AXUM-10) |
+| PATCH | `/stores/{storeId}/orders/{orderId}` | JWT + `owner` toko | Ubah pesanan + efek stok/finansial (AXUM-10) |
+
+### `POST /stores` (JWT user aktif; AXUM-10)
+Request: `{ "name": "...", "categoryId": 1 }` — `name` trim 1–120 karakter; `categoryId` harus ID kategori toko yang ada di `store_categories` (`400 VALIDATION_ERROR` jika nama kosong/terlalu panjang atau kategori tidak ada). Field asing (`role`, `storeId`, dll.) ditolak `400 VALIDATION_ERROR`.
+
+Dalam **satu transaksi PostgreSQL** endpoint ini:
+1. mengunci baris pengguna (`users ... FOR SHARE`) dan memastikan akun masih aktif (`401 UNAUTHENTICATED` bila tidak);
+2. memvalidasi `categoryId`;
+3. membuat record `stores`;
+4. membuat membership `owner` di `store_members` untuk `AuthenticatedUser.user_id`;
+5. memanggil `domain::finance::provision_store_defaults` untuk membuat kategori income default `Penjualan` dan akun default `Kas`;
+6. commit hanya jika seluruh langkah berhasil; kegagalan salah satu langkah me-rollback toko, membership, dan default.
+
+`201`: `{ "store": { "id": "uuid", "name": "...", "categoryId": 1, "createdAt": "...", "updatedAt": "..." }, "membership": { "role": "owner" } }`.
+Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `500 INTERNAL_ERROR` (kegagalan provisioning/database; tidak ada baris parsial yang tersimpan). Registrasi publik tetap tidak membuat toko/membership/default secara implisit.
 
 ### `GET /stores/{storeId}` (anggota toko)
 `200`: `{ "store": { "id": "uuid", "name": "...", "categoryId": 1, "createdAt": "...", "updatedAt": "..." }, "membership": { "role": "owner" | "staff" } }`.
@@ -539,8 +597,16 @@ Request: `{ "name": "..." }` (trim, 1–120 karakter). Field asing (`storeId`, `
 - `StoreContext { user_id, store_id, role }` dibangun hanya setelah `AuthenticatedUser` (JWT) dan keanggotaan `store_members` diverifikasi database; JWT tetap tidak memuat `store_id`/role toko.
 - `StoreAuthorizationService` independen dari Axum menerima identitas user, `store_id`, dan operasi (`ViewStore`/`ManageStore`/`ViewOrder`), lalu memeriksa pasangan `user_id`/`store_id` melalui repository pada setiap panggilan tanpa cache membership/role.
 - Extractor `VerifiedStore` mengambil `storeId` dari nested route `/stores/{storeId}/...` dan memverifikasi ke database sebelum handler menerima `StoreContext`; body/query tidak dapat mengganti `storeId` atau role.
-- Repository order minimum (`get_order_for_member`) memfilter `orders.id` bersama `orders.store_id` dan keanggotaan dalam query yang sama; pesanan toko lain, tidak ada, atau pemanggil non-member menghasilkan `404` (service `get_order`; belum ada endpoint HTTP order pada tiket ini). `orderId`/`storeId` bukan UUID → `400 VALIDATION_ERROR`.
+- Repository order minimum (`get_order_for_member`) memfilter `orders.id` bersama `orders.store_id` dan keanggotaan dalam query yang sama; pesanan toko lain, tidak ada, atau pemanggil non-member menghasilkan `404` (service `get_order`; endpoint HTTP order aktif sejak AXUM-10 di `/api/v1/stores/{storeId}/orders*`). `orderId`/`storeId` bukan UUID → `400 VALIDATION_ERROR`.
 - Mutasi sensitif (`PATCH`) tetap menjalankan validasi membership/role + `UPDATE` dalam transaksi yang sama dengan lock order `users` → `store_members` → `stores`; `StoreContext` dari extractor tidak pernah dipercaya sebagai bukti otorisasi akhir.
+
+### Integrasi order & pembuatan toko Axum (AXUM-10)
+- Empat route nested `/api/v1/stores/{storeId}/orders*` aktif di router Axum; detail kontrak, matriks permission, isolasi tenant, dan efek FIN-02 ada di bagian **Pesanan**.
+- Setiap operasi order membuka transaksi PostgreSQL dan menjalankan `StoreAuthorizationService::authorize_locked` di dalam transaksi yang sama sebelum query/mutasi: lock `users` (`FOR SHARE`) → `store_members` (`FOR UPDATE`) → query/mutasi order. Pencabutan membership, demosi role, atau deaktivasi akun yang commit lebih dulu menolak operasi (`404`/`403`/`401`) tanpa mutasi. Tidak ada cache membership/role.
+- Query order (list/detail/update) selalu dibatasi `store_id`; pesanan toko lain atau tidak ada → `404`. Domain sales/finance FIN-02 yang sudah teruji dipanggil di dalam transaksi tersebut sehingga perubahan status, stok, income, dan cash inflow tetap atomik/idempoten.
+- `POST /api/v1/stores` memanggil `domain::finance::provision_store_defaults` di transaksi pembuatan toko + membership `owner`; kegagalan provisioning me-rollback semuanya.
+- Migration `0010_stock_movement_actor_store_members.sql` memperbarui trigger `stock_movements_integrity` agar `created_by` validasi melalui `store_members` toko produk (fallback `users.store_id` hanya untuk data legacy); runtime Axum tidak membaca `users.store_id`.
+- Test integrasi PostgreSQL melalui router Axum aktif: `backend/tests/axum_orders_finance.rs` (provisioning toko sukses/gagal rollback, matriks role & isolasi tenant, siklus order + income/inflow FIN-02, rollback/retry, race pencabutan membership).
 
 ---
 
