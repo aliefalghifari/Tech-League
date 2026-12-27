@@ -88,8 +88,8 @@ Response list:
 | GET | `/qc-inspections/{id}` | ✔ | Detail inspeksi + checklist |
 | PATCH | `/qc-inspections/{id}` | ✔ | Isi checklist / selesaikan inspeksi |
 | POST | `/qc-inspections/{id}/reinspect` | ✔ | Buat inspeksi ulang dari yang gagal |
-| GET | `/stores/{storeId}` | anggota toko | Detail toko + role toko (`owner`/`staff`, AXUM-07) |
-| PATCH | `/stores/{storeId}` | owner toko | Ubah nama toko (AXUM-07) |
+| GET | `/stores/{storeId}` | anggota toko | Detail toko + role toko (`owner`/`staff`, AXUM-07/09; non-member `404`) |
+| PATCH | `/stores/{storeId}` | owner toko | Ubah nama toko (AXUM-07/09; non-member `404`) |
 
 ---
 
@@ -503,10 +503,11 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 
 Fondasi otorisasi toko membaca keanggotaan dari tabel `store_members` (SQLx, query parameterized) berdasarkan `(user_id, store_id)` dan role toko (`owner`/`staff`). Pemeriksaan dilakukan di backend pada setiap request: `AuthenticatedUser` memvalidasi JWT dan akun platform terlebih dahulu, lalu authorization layer memeriksa keanggotaan/role toko. Tidak ada pembacaan `users.role`/`users.store_id` legacy untuk keputusan ini. `platformRole = "admin"` **tidak** otomatis menjadi `owner`/`staff` toko mana pun; admin tetap harus punya baris `store_members` yang sah.
 
-Aturan role toko per operasi:
+Aturan role toko per operasi (AXUM-09):
 - `owner`: membaca detail toko dan mengubah data toko (`PATCH`).
 - `staff`: hanya membaca detail toko.
-- Bukan anggota `store_members` untuk toko tersebut → `403 FORBIDDEN` (baik toko ada maupun tidak; mencegah enumerasi toko).
+- Membaca pesanan toko (`ViewOrder`, fondasi repository AXUM-09; belum ada endpoint HTTP order): `owner` dan `staff` diizinkan sebagai asumsi operasional paling sempit; tidak ada operasi mutasi pesanan yang ditambahkan pada tiket ini.
+- Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH`) → `403 FORBIDDEN`.
 - `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi.
 
 | Method | Path | Auth | Ringkasan |
@@ -516,11 +517,11 @@ Aturan role toko per operasi:
 
 ### `GET /stores/{storeId}` (anggota toko)
 `200`: `{ "store": { "id": "uuid", "name": "...", "categoryId": 1, "createdAt": "...", "updatedAt": "..." }, "membership": { "role": "owner" | "staff" } }`.
-`400 VALIDATION_ERROR` `storeId` bukan UUID · `401 UNAUTHENTICATED` tanpa/token invalid/akun nonaktif · `403 FORBIDDEN` bukan anggota toko · `404 NOT_FOUND` toko tidak ada (hanya mungkin untuk anggota yang datanya tidak konsisten).
+`400 VALIDATION_ERROR` `storeId` bukan UUID · `401 UNAUTHENTICATED` tanpa/token invalid/akun nonaktif · `404 NOT_FOUND` bukan anggota toko atau toko tidak ada.
 
 ### `PATCH /stores/{storeId}` (owner toko)
 Request: `{ "name": "..." }` (trim, 1–120 karakter). Field asing (`storeId`, `role`, dll.) ditolak `400 VALIDATION_ERROR`.
-`200`: `{ "store": Store }`. `400` validasi · `401` · `403` bukan anggota atau role `staff` · `404` toko tidak ada.
+`200`: `{ "store": Store }`. `400` validasi · `401` · `403` role `staff` (anggota tanpa permission manage) · `404` bukan anggota toko atau toko tidak ada.
 
 ### Catatan verifikasi keamanan (AXUM-07)
 - AuthN (JWT HS256, signature, expiration, klaim `role` vs `platform_role`, akun nonaktif), Platform AuthZ (`/users` hanya admin), rate limiter (`register`/`login`/`refresh` → `429` + `Retry-After` tanpa efek samping DB), dan CORS dev/production diaudit tanpa bug; cakupan test ditambah di `backend/tests/axum_store_security.rs` (PostgreSQL nyata, TLS).
@@ -529,10 +530,17 @@ Request: `{ "name": "..." }` (trim, 1–120 karakter). Field asing (`storeId`, `
 ### Hardening authorization atomik (AXUM-08)
 - **Audit:** satu-satunya permukaan store-scoped di router Axum adalah `GET/PATCH /api/v1/stores/{storeId}`. Sebelum AXUM-08, `authorize_store_member` membaca `store_members` lalu query `stores` dijalankan terpisah (dan `PATCH` melakukan `UPDATE` terpisah), sehingga membership yang dicabut/diturunkan di antara cek dan operasi masih dapat disusupi mutasi (TOCTOU). Pengecekan `is_active` hanya ada di extractor `AuthenticatedUser`. Endpoint bisnis legacy di server sinkron memakai token sesi opaque yang terikat `store_id` dan belum memakai `store_members`; tidak diubah dan berada di luar scope AXUM-08.
 - **Implementasi:** `StoreAccessRepository` (PostgreSQL + in-memory parity) menjadi jalur tunggal otorisasi toko.
-  - `GET`: satu query `users LEFT JOIN store_members LEFT JOIN stores` sehingga status akun, keanggotaan/role, dan data toko dibaca dari snapshot yang sama. Akun nonaktif → `401`, bukan anggota → `403`, data toko hilang → `404`.
-  - `PATCH`: transaksi PostgreSQL dengan urutan lock tetap `users` (`SELECT is_active ... FOR SHARE`) → `store_members` (`SELECT ... FOR UPDATE`) → `stores` (`UPDATE ... RETURNING`). Role diperiksa terhadap matriks izin (`owner` untuk manage; `owner`/`staff` untuk view) di dalam transaksi; transaksi hanya commit setelah `UPDATE` sukses. Penolakan otorisasi mengembalikan `401`/`403` tanpa mutasi database.
-- **Semantik konkurensi:** revocation/role change yang commit sebelum mutasi memperoleh lock akan membuat mutasi ditolak (`403`); jika mutasi memperoleh lock lebih dulu, mutasi selesai dan commit sebelum revocation/role change berlaku. Deaktivasi akun yang commit lebih dulu membuat mutasi ditolak `401` meskipun extractor sempat membaca user aktif. Kontrak request/response tidak berubah.
+  - `GET`: satu query `users LEFT JOIN store_members LEFT JOIN stores` sehingga status akun, keanggotaan/role, dan data toko dibaca dari snapshot yang sama. Akun nonaktif → `401`, bukan anggota → `404` (AXUM-09), data toko hilang → `404`.
+  - `PATCH`: transaksi PostgreSQL dengan urutan lock tetap `users` (`SELECT is_active ... FOR SHARE`) → `store_members` (`SELECT ... FOR UPDATE`) → `stores` (`UPDATE ... RETURNING`). Role diperiksa terhadap matriks izin (`owner` untuk manage; `owner`/`staff` untuk view) di dalam transaksi; transaksi hanya commit setelah `UPDATE` sukses. Penolakan otorisasi mengembalikan `401`/`403`/`404` tanpa mutasi database.
+- **Semantik konkurensi:** revocation/role change yang commit sebelum mutasi memperoleh lock akan membuat mutasi ditolak (`404` bila membership sudah dicabut, `403` bila role diturunkan); jika mutasi memperoleh lock lebih dulu, mutasi selesai dan commit sebelum revocation/role change berlaku. Deaktivasi akun yang commit lebih dulu membuat mutasi ditolak `401` meskipun extractor sempat membaca user aktif. Kontrak request/response tidak berubah selain semantik non-member menjadi `404` (AXUM-09).
 - **Test:** `backend/tests/axum_store_security.rs` mencakup skenario konkuren dengan transaksi/koneksi PostgreSQL terpisah: pencabutan membership vs `PATCH`, demosi/promosi role vs `PATCH`, dan deaktivasi akun vs `PATCH`; unauthorized tidak mengubah nama maupun `updated_at` toko.
+
+### Fondasi otorisasi multi-tenant (AXUM-09)
+- `StoreContext { user_id, store_id, role }` dibangun hanya setelah `AuthenticatedUser` (JWT) dan keanggotaan `store_members` diverifikasi database; JWT tetap tidak memuat `store_id`/role toko.
+- `StoreAuthorizationService` independen dari Axum menerima identitas user, `store_id`, dan operasi (`ViewStore`/`ManageStore`/`ViewOrder`), lalu memeriksa pasangan `user_id`/`store_id` melalui repository pada setiap panggilan tanpa cache membership/role.
+- Extractor `VerifiedStore` mengambil `storeId` dari nested route `/stores/{storeId}/...` dan memverifikasi ke database sebelum handler menerima `StoreContext`; body/query tidak dapat mengganti `storeId` atau role.
+- Repository order minimum (`get_order_for_member`) memfilter `orders.id` bersama `orders.store_id` dan keanggotaan dalam query yang sama; pesanan toko lain, tidak ada, atau pemanggil non-member menghasilkan `404` (service `get_order`; belum ada endpoint HTTP order pada tiket ini). `orderId`/`storeId` bukan UUID → `400 VALIDATION_ERROR`.
+- Mutasi sensitif (`PATCH`) tetap menjalankan validasi membership/role + `UPDATE` dalam transaksi yang sama dengan lock order `users` → `store_members` → `stores`; `StoreContext` dari extractor tidak pernah dipercaya sebagai bukti otorisasi akhir.
 
 ---
 

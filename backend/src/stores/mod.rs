@@ -12,10 +12,12 @@ pub mod service;
 pub use dto::{
     StoreDetailResponse, StoreEnvelope, StoreMembershipResponse, StoreResponse, UpdateStoreRequest,
 };
-pub use model::Store;
+pub use model::{Store, StoreContext, StoreOrder};
 pub use postgres::PostgresStoreAccessRepository;
 pub use repository::{
-    InMemoryStoreAccessRepository, StoreAccessRepository, StoreReadOutcome, StoreRepositoryError,
-    StoreRepositoryFuture, StoreUpdateOutcome,
+    InMemoryStoreAccessRepository, StoreAccessRepository, StoreOrderReadOutcome, StoreReadOutcome,
+    StoreRepositoryError, StoreRepositoryFuture, StoreUpdateOutcome,
 };
-pub use service::{StoreAction, allowed_roles, get_store, role_allows, update_store};
+pub use service::{
+    StoreAction, StoreAuthorizationService, allowed_roles, get_store, role_allows, update_store,
+};

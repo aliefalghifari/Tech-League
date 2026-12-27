@@ -16,10 +16,10 @@ use crate::db::sqlx_pool::SqlxPool;
 use crate::users::model::{StoreMembership, StoreRole};
 use crate::users::validation::is_uuid;
 
-use super::model::Store;
+use super::model::{Store, StoreOrder};
 use super::repository::{
-    StoreAccessRepository, StoreReadOutcome, StoreRepositoryError, StoreRepositoryFuture,
-    StoreUpdateOutcome,
+    StoreAccessRepository, StoreOrderReadOutcome, StoreReadOutcome, StoreRepositoryError,
+    StoreRepositoryFuture, StoreUpdateOutcome,
 };
 
 const MAX_ERROR_DETAIL_CHARS: usize = 300;
@@ -44,6 +44,19 @@ const READ_STORE_FOR_MEMBER_SQL: &str = "SELECT u.is_active, \
     FROM users u \
     LEFT JOIN store_members sm ON sm.user_id = u.id AND sm.store_id = $2::uuid \
     LEFT JOIN stores s ON s.id = sm.store_id \
+    WHERE u.id = $1::uuid LIMIT 1";
+
+const READ_ORDER_FOR_MEMBER_SQL: &str = "SELECT u.is_active, \
+    sm.id::text AS membership_id, sm.user_id::text AS membership_user_id, \
+    sm.store_id::text AS membership_store_id, sm.role AS membership_role, \
+    to_char(sm.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS membership_created_at, \
+    to_char(sm.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS membership_updated_at, \
+    o.id::text AS order_id, o.store_id::text AS order_store_id, o.order_number, \
+    o.status AS order_status, o.payment_status AS order_payment_status, \
+    o.total_amount AS order_total_amount \
+    FROM users u \
+    LEFT JOIN store_members sm ON sm.user_id = u.id AND sm.store_id = $2::uuid \
+    LEFT JOIN orders o ON o.id = $3::uuid AND o.store_id = $2::uuid AND sm.id IS NOT NULL \
     WHERE u.id = $1::uuid LIMIT 1";
 
 fn sanitize_detail(detail: &str) -> String {
@@ -116,29 +129,17 @@ fn map_membership_row(row: &PgRow) -> Result<StoreMembership, StoreRepositoryErr
     })
 }
 
-fn map_read_row(row: &PgRow) -> Result<StoreReadOutcome, StoreRepositoryError> {
-    let is_active: bool = row.try_get("is_active").map_err(|err| {
-        StoreRepositoryError::Backend(format!("kolom is_active pengguna tidak valid: {err}"))
-    })?;
-    if !is_active {
-        return Ok(StoreReadOutcome::InactiveUser);
-    }
-
-    let membership_id: Option<String> = row.try_get("membership_id").map_err(|err| {
-        StoreRepositoryError::Backend(format!("kolom id keanggotaan tidak valid: {err}"))
-    })?;
-    let Some(membership_id) = membership_id else {
-        return Ok(StoreReadOutcome::NotMember);
-    };
-
+fn map_prefixed_membership(row: &PgRow) -> Result<StoreMembership, StoreRepositoryError> {
     let role_raw: String = row.try_get("membership_role").map_err(|err| {
         StoreRepositoryError::Backend(format!("kolom role keanggotaan tidak valid: {err}"))
     })?;
     let role = StoreRole::parse(&role_raw).ok_or_else(|| {
         StoreRepositoryError::Backend("role keanggotaan toko tidak valid".to_owned())
     })?;
-    let membership = StoreMembership {
-        id: membership_id,
+    Ok(StoreMembership {
+        id: row.try_get("membership_id").map_err(|err| {
+            StoreRepositoryError::Backend(format!("kolom id keanggotaan tidak valid: {err}"))
+        })?,
         user_id: row.try_get("membership_user_id").map_err(|err| {
             StoreRepositoryError::Backend(format!("kolom user_id keanggotaan tidak valid: {err}"))
         })?,
@@ -156,7 +157,27 @@ fn map_read_row(row: &PgRow) -> Result<StoreReadOutcome, StoreRepositoryError> {
                 "kolom updated_at keanggotaan tidak valid: {err}"
             ))
         })?,
-    };
+    })
+}
+
+fn has_membership(row: &PgRow) -> Result<bool, StoreRepositoryError> {
+    let membership_id: Option<String> = row.try_get("membership_id").map_err(|err| {
+        StoreRepositoryError::Backend(format!("kolom id keanggotaan tidak valid: {err}"))
+    })?;
+    Ok(membership_id.is_some())
+}
+
+fn map_read_row(row: &PgRow) -> Result<StoreReadOutcome, StoreRepositoryError> {
+    let is_active: bool = row.try_get("is_active").map_err(|err| {
+        StoreRepositoryError::Backend(format!("kolom is_active pengguna tidak valid: {err}"))
+    })?;
+    if !is_active {
+        return Ok(StoreReadOutcome::InactiveUser);
+    }
+    if !has_membership(row)? {
+        return Ok(StoreReadOutcome::NotMember);
+    }
+    let membership = map_prefixed_membership(row)?;
 
     let store_id: Option<String> = row.try_get("store_id").map_err(|err| {
         StoreRepositoryError::Backend(format!("kolom id toko tidak valid: {err}"))
@@ -182,6 +203,51 @@ fn map_read_row(row: &PgRow) -> Result<StoreReadOutcome, StoreRepositoryError> {
 
     Ok(StoreReadOutcome::Found {
         store: Box::new(store),
+        membership: Box::new(membership),
+    })
+}
+
+fn map_order_row(row: &PgRow) -> Result<StoreOrderReadOutcome, StoreRepositoryError> {
+    let is_active: bool = row.try_get("is_active").map_err(|err| {
+        StoreRepositoryError::Backend(format!("kolom is_active pengguna tidak valid: {err}"))
+    })?;
+    if !is_active {
+        return Ok(StoreOrderReadOutcome::InactiveUser);
+    }
+    if !has_membership(row)? {
+        return Ok(StoreOrderReadOutcome::NotMember);
+    }
+    let membership = map_prefixed_membership(row)?;
+
+    let order_id: Option<String> = row.try_get("order_id").map_err(|err| {
+        StoreRepositoryError::Backend(format!("kolom id pesanan tidak valid: {err}"))
+    })?;
+    let Some(order_id) = order_id else {
+        return Ok(StoreOrderReadOutcome::OrderMissing);
+    };
+    let order = StoreOrder {
+        id: order_id,
+        store_id: row.try_get("order_store_id").map_err(|err| {
+            StoreRepositoryError::Backend(format!("kolom store_id pesanan tidak valid: {err}"))
+        })?,
+        order_number: row.try_get("order_number").map_err(|err| {
+            StoreRepositoryError::Backend(format!("kolom order_number pesanan tidak valid: {err}"))
+        })?,
+        status: row.try_get("order_status").map_err(|err| {
+            StoreRepositoryError::Backend(format!("kolom status pesanan tidak valid: {err}"))
+        })?,
+        payment_status: row.try_get("order_payment_status").map_err(|err| {
+            StoreRepositoryError::Backend(format!(
+                "kolom payment_status pesanan tidak valid: {err}"
+            ))
+        })?,
+        total_amount: row.try_get("order_total_amount").map_err(|err| {
+            StoreRepositoryError::Backend(format!("kolom total_amount pesanan tidak valid: {err}"))
+        })?,
+    };
+
+    Ok(StoreOrderReadOutcome::Found {
+        order: Box::new(order),
         membership: Box::new(membership),
     })
 }
@@ -289,7 +355,37 @@ impl StoreAccessRepository for PostgresStoreAccessRepository {
             let store = map_store_row(&row)?;
 
             tx.commit().await.map_err(map_sqlx_error)?;
-            Ok(StoreUpdateOutcome::Updated(store))
+            Ok(StoreUpdateOutcome::Updated {
+                store: Box::new(store),
+                membership: Box::new(membership),
+            })
+        })
+    }
+
+    fn get_order_for_member(
+        &self,
+        user_id: &str,
+        store_id: &str,
+        order_id: &str,
+    ) -> StoreRepositoryFuture<'_, StoreOrderReadOutcome> {
+        let user_id = user_id.to_owned();
+        let store_id = store_id.to_owned();
+        let order_id = order_id.to_owned();
+        Box::pin(async move {
+            if !is_uuid(&user_id) || !is_uuid(&store_id) || !is_uuid(&order_id) {
+                return Ok(StoreOrderReadOutcome::OrderMissing);
+            }
+            let row = sqlx::query(READ_ORDER_FOR_MEMBER_SQL)
+                .bind(&user_id)
+                .bind(&store_id)
+                .bind(&order_id)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(map_sqlx_error)?;
+            match row {
+                Some(row) => map_order_row(&row),
+                None => Ok(StoreOrderReadOutcome::InactiveUser),
+            }
         })
     }
 }

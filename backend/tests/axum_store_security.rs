@@ -21,7 +21,9 @@ use tech_league_backend::api::router::build_router;
 use tech_league_backend::auth::{JwtService, hash_password, hash_session_token, unix_now};
 use tech_league_backend::config::Config;
 use tech_league_backend::db::sqlx_pool::{SqlxPool, SqlxPoolConfig};
-use tech_league_backend::users::PlatformRole;
+use tech_league_backend::domain::DomainError;
+use tech_league_backend::stores::{PostgresStoreAccessRepository, StoreAuthorizationService};
+use tech_league_backend::users::{PlatformRole, User};
 
 const JWT_SECRET: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "kata-sandi-kuat-07";
@@ -355,6 +357,18 @@ async fn seed_membership(pool: &SqlxPool, user_id: &str, store_id: &str, role: &
     .expect("seed membership uji")
 }
 
+async fn seed_order(pool: &SqlxPool, store_id: &str, order_number: &str) -> String {
+    sqlx::query_scalar::<_, String>(
+        "INSERT INTO orders (store_id, order_number, customer_name, total_amount) \
+         VALUES ($1::uuid, $2, 'Pelanggan Uji', 10000) RETURNING id::text",
+    )
+    .bind(store_id)
+    .bind(order_number)
+    .fetch_one(pool.pool())
+    .await
+    .expect("seed pesanan uji")
+}
+
 async fn store_name(pool: &SqlxPool, store_id: &str) -> String {
     sqlx::query_scalar::<_, String>("SELECT name FROM stores WHERE id = $1::uuid")
         .bind(store_id)
@@ -431,6 +445,10 @@ async fn cleanup(pool: &SqlxPool, prefix: &str, stores: &[String]) {
         .execute(pool.pool())
         .await;
     for store_id in stores {
+        let _ = sqlx::query("DELETE FROM orders WHERE store_id = $1::uuid")
+            .bind(store_id)
+            .execute(pool.pool())
+            .await;
         let _ = sqlx::query("DELETE FROM stores WHERE id = $1::uuid")
             .bind(store_id)
             .execute(pool.pool())
@@ -717,7 +735,8 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
     assert_eq!(detail_staff.status, 200, "body: {}", detail_staff.body);
     assert_eq!(detail_staff.json()["membership"]["role"], "staff");
 
-    // Bukan anggota (termasuk admin platform dan user dengan kolom legacy) ditolak.
+    // Bukan anggota (termasuk admin platform dan user dengan kolom legacy)
+    // mendapat 404 agar keberadaan toko tersembunyi.
     for (label, token, target) in [
         ("outsider", &outsider, &store_a),
         ("owner A ke toko B", &owner_a, &store_b),
@@ -733,11 +752,11 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
             None,
         );
         assert_eq!(
-            denied.status, 403,
-            "{label} harus ditolak: body={}",
+            denied.status, 404,
+            "{label} harus ditolak sebagai non-member: body={}",
             denied.body
         );
-        assert_eq!(denied.json()["error"]["code"], "FORBIDDEN");
+        assert_eq!(denied.json()["error"]["code"], "NOT_FOUND");
     }
 
     let missing_token = request(
@@ -769,8 +788,21 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
     assert_eq!(renamed.json()["store"]["name"], "Toko A Baru");
     assert_eq!(store_name(&pool, &store_a).await, "Toko A Baru");
 
+    let staff_denied = request(
+        server.addr,
+        "PATCH",
+        &format!("/api/v1/stores/{store_a}"),
+        &[("Authorization", &bearer(&staff_a))],
+        Some(&json!({ "name": "Tidak Boleh" })),
+    );
+    assert_eq!(
+        staff_denied.status, 403,
+        "staff anggota tanpa permission manage harus 403: body={}",
+        staff_denied.body
+    );
+    assert_eq!(staff_denied.json()["error"]["code"], "FORBIDDEN");
+
     for (label, token, target) in [
-        ("staff mengelola toko", &staff_a, &store_a),
         ("outsider mengelola toko", &outsider, &store_a),
         ("owner A mengelola toko B", &owner_a, &store_b),
     ] {
@@ -782,10 +814,11 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
             Some(&json!({ "name": "Tidak Boleh" })),
         );
         assert_eq!(
-            denied.status, 403,
-            "{label} harus ditolak: body={}",
+            denied.status, 404,
+            "{label} harus ditolak sebagai non-member: body={}",
             denied.body
         );
+        assert_eq!(denied.json()["error"]["code"], "NOT_FOUND");
     }
     assert_eq!(store_name(&pool, &store_a).await, "Toko A Baru");
     let store_b_name_before = store_name(&pool, &store_b).await;
@@ -830,7 +863,7 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
         &[("Authorization", &bearer(&owner_a))],
         None,
     );
-    assert_eq!(query_cannot_bypass.status, 403);
+    assert_eq!(query_cannot_bypass.status, 404);
 
     // `store_members` adalah sumber otoritatif: perubahan role/menghapus
     // membership pada database langsung memengaruhi request berikutnya.
@@ -895,7 +928,8 @@ async fn store_membership_isolation_and_roles_use_postgresql() {
         &[("Authorization", &bearer(&owner_b))],
         None,
     );
-    assert_eq!(removed_member.status, 403, "body: {}", removed_member.body);
+    assert_eq!(removed_member.status, 404, "body: {}", removed_member.body);
+    assert_eq!(removed_member.json()["error"]["code"], "NOT_FOUND");
 
     // Pastikan membership A yang tersisa tetap terhubung ke user yang benar.
     let _ = owner_a_membership;
@@ -944,9 +978,9 @@ async fn concurrent_membership_revocation_serializes_with_store_mutation() {
         .recv_timeout(Duration::from_secs(10))
         .expect("response PATCH setelah revocation commit");
     handle.join().expect("thread PATCH");
-    assert_eq!(status, 403, "body: {body}");
+    assert_eq!(status, 404, "body: {body}");
     let parsed: Value = serde_json::from_str(&body).expect("body JSON");
-    assert_eq!(parsed["error"]["code"], "FORBIDDEN");
+    assert_eq!(parsed["error"]["code"], "NOT_FOUND");
     assert_eq!(store_name(&pool, &store_id).await, original_name);
     assert_eq!(
         store_updated_at(&pool, &store_id).await,
@@ -960,7 +994,7 @@ async fn concurrent_membership_revocation_serializes_with_store_mutation() {
         "Tetap Tidak Boleh",
     );
     assert_eq!(
-        after_revocation.status, 403,
+        after_revocation.status, 404,
         "body: {}",
         after_revocation.body
     );
@@ -1157,6 +1191,113 @@ async fn concurrent_deactivation_blocks_mutation_and_inactive_read_is_rejected()
     assert_eq!(store_name(&pool, &store_id).await, original_name);
 
     cleanup(&pool, &prefix, &[store_id]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn store_order_repository_scopes_by_store_and_membership() {
+    let Some((_server, pool, prefix)) = setup(1000).await else {
+        return;
+    };
+    let password_hash = hash_password(PASSWORD).expect("hash password uji");
+    let store_a = seed_store(&pool, &format!("{prefix} Toko Order A")).await;
+    let store_b = seed_store(&pool, &format!("{prefix} Toko Order B")).await;
+    let owner_a_id = seed_user(
+        &pool,
+        &format!("{prefix}-owner-a@example.com"),
+        &password_hash,
+        "user",
+    )
+    .await;
+    let staff_a_id = seed_user(
+        &pool,
+        &format!("{prefix}-staff-a@example.com"),
+        &password_hash,
+        "user",
+    )
+    .await;
+    let owner_b_id = seed_user(
+        &pool,
+        &format!("{prefix}-owner-b@example.com"),
+        &password_hash,
+        "user",
+    )
+    .await;
+    let outsider_id = seed_user(
+        &pool,
+        &format!("{prefix}-outsider@example.com"),
+        &password_hash,
+        "user",
+    )
+    .await;
+    seed_membership(&pool, &owner_a_id, &store_a, "owner").await;
+    seed_membership(&pool, &staff_a_id, &store_a, "staff").await;
+    seed_membership(&pool, &owner_b_id, &store_b, "owner").await;
+
+    let order_tag = prefix[prefix.len().saturating_sub(20)..].to_ascii_uppercase();
+    let order_number_a = format!("INV-A-{order_tag}");
+    let order_number_b = format!("INV-B-{order_tag}");
+    let order_a = seed_order(&pool, &store_a, &order_number_a).await;
+    let order_b = seed_order(&pool, &store_b, &order_number_b).await;
+
+    let repository = PostgresStoreAccessRepository::new(Arc::clone(&pool));
+    let service = StoreAuthorizationService::new(&repository);
+    let user_of = |id: &str| User {
+        id: id.to_owned(),
+        full_name: "Pengguna Uji".to_owned(),
+        email: format!("{id}@example.com"),
+        password_hash: password_hash.clone(),
+        platform_role: PlatformRole::User,
+        is_active: true,
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00Z".to_owned(),
+    };
+
+    let owner_a = user_of(&owner_a_id);
+    let staff_a = user_of(&staff_a_id);
+    let owner_b = user_of(&owner_b_id);
+    let outsider = user_of(&outsider_id);
+
+    let (context, order) = service
+        .get_order(&owner_a, &store_a, &order_a)
+        .await
+        .expect("owner anggota dapat membaca pesanan tokonya");
+    assert_eq!(context.store_id, store_a);
+    assert_eq!(context.role, tech_league_backend::users::StoreRole::Owner);
+    assert_eq!(order.id, order_a);
+    assert_eq!(order.store_id, store_a);
+    assert_eq!(order.order_number, order_number_a);
+
+    let (staff_context, _) = service
+        .get_order(&staff_a, &store_a, &order_a)
+        .await
+        .expect("staff anggota dapat membaca pesanan tokonya");
+    assert_eq!(
+        staff_context.role,
+        tech_league_backend::users::StoreRole::Staff
+    );
+
+    // Pesanan toko lain, pesanan yang tidak ada, dan non-member semuanya 404.
+    let missing_order = "00000000-0000-4000-8000-000000000999".to_owned();
+    for (label, user, store, order) in [
+        ("owner A ke pesanan toko B", &owner_a, &store_a, &order_b),
+        ("owner B ke pesanan toko A", &owner_b, &store_b, &order_a),
+        ("pesanan tidak ada", &owner_a, &store_a, &missing_order),
+        ("outsider", &outsider, &store_a, &order_a),
+    ] {
+        let err = service
+            .get_order(user, store, order)
+            .await
+            .expect_err(label);
+        assert!(matches!(err, DomainError::NotFound(_)), "{label}: {err:?}");
+    }
+
+    let invalid = service
+        .get_order(&owner_a, &store_a, "bukan-uuid")
+        .await
+        .expect_err("orderId bukan UUID");
+    assert!(matches!(invalid, DomainError::Validation { .. }));
+
+    cleanup(&pool, &prefix, &[store_a, store_b]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

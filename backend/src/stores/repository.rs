@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::users::model::{StoreMembership, StoreRole};
 
-use super::model::Store;
+use super::model::{Store, StoreOrder};
 
 pub type StoreRepositoryFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, StoreRepositoryError>> + Send + 'a>>;
@@ -50,11 +50,27 @@ pub enum StoreReadOutcome {
 /// Hasil mutasi toko yang sudah diotorisasi secara atomik.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreUpdateOutcome {
-    Updated(Store),
+    Updated {
+        store: Box<Store>,
+        membership: Box<StoreMembership>,
+    },
     RoleDenied,
     NotMember,
     InactiveUser,
     StoreMissing,
+}
+
+/// Hasil pembacaan pesanan yang dibatasi oleh `store_id` dan keanggotaan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreOrderReadOutcome {
+    Found {
+        order: Box<StoreOrder>,
+        membership: Box<StoreMembership>,
+    },
+    NotMember,
+    InactiveUser,
+    /// Pesanan tidak ada, milik toko lain, atau datanya tidak konsisten.
+    OrderMissing,
 }
 
 /// Kontrak repository akses toko; `store_members` adalah satu-satunya sumber
@@ -76,12 +92,22 @@ pub trait StoreAccessRepository: Send + Sync {
         name: &str,
         allowed_roles: &'static [StoreRole],
     ) -> StoreRepositoryFuture<'_, StoreUpdateOutcome>;
+
+    /// Baca pesanan dengan filter `store_id` di query yang sama dengan
+    /// pemeriksaan keanggotaan; pesanan toko lain tidak pernah diambil.
+    fn get_order_for_member(
+        &self,
+        user_id: &str,
+        store_id: &str,
+        order_id: &str,
+    ) -> StoreRepositoryFuture<'_, StoreOrderReadOutcome>;
 }
 
 #[derive(Default)]
 struct InMemoryState {
     memberships: HashMap<(String, String), StoreMembership>,
     stores: HashMap<String, Store>,
+    orders: HashMap<(String, String), StoreOrder>,
     inactive_users: HashSet<String>,
 }
 
@@ -105,6 +131,12 @@ impl InMemoryStoreAccessRepository {
             (membership.user_id.clone(), membership.store_id.clone()),
             membership,
         );
+    }
+
+    pub fn insert_order(&self, order: StoreOrder) {
+        self.lock()
+            .orders
+            .insert((order.store_id.clone(), order.id.clone()), order);
     }
 
     pub fn set_user_inactive(&self, user_id: &str) {
@@ -164,11 +196,41 @@ impl StoreAccessRepository for InMemoryStoreAccessRepository {
             if !allowed_roles.contains(&membership.role) {
                 return Ok(StoreUpdateOutcome::RoleDenied);
             }
+            let membership = membership.clone();
             let Some(store) = state.stores.get_mut(&key.1) else {
                 return Ok(StoreUpdateOutcome::StoreMissing);
             };
             store.name = name;
-            Ok(StoreUpdateOutcome::Updated(store.clone()))
+            Ok(StoreUpdateOutcome::Updated {
+                store: Box::new(store.clone()),
+                membership: Box::new(membership),
+            })
+        })
+    }
+
+    fn get_order_for_member(
+        &self,
+        user_id: &str,
+        store_id: &str,
+        order_id: &str,
+    ) -> StoreRepositoryFuture<'_, StoreOrderReadOutcome> {
+        let key = (user_id.to_owned(), store_id.to_owned());
+        let order_id = order_id.to_owned();
+        Box::pin(async move {
+            let state = self.lock();
+            if state.inactive_users.contains(&key.0) {
+                return Ok(StoreOrderReadOutcome::InactiveUser);
+            }
+            let Some(membership) = state.memberships.get(&key) else {
+                return Ok(StoreOrderReadOutcome::NotMember);
+            };
+            let Some(order) = state.orders.get(&(key.1.clone(), order_id)) else {
+                return Ok(StoreOrderReadOutcome::OrderMissing);
+            };
+            Ok(StoreOrderReadOutcome::Found {
+                order: Box::new(order.clone()),
+                membership: Box::new(membership.clone()),
+            })
         })
     }
 }
@@ -193,5 +255,17 @@ pub fn in_memory_store(id: &str, name: &str) -> Store {
         category_id: 1,
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
+    }
+}
+
+/// Fixture pesanan in-memory untuk unit test (bukan untuk produksi).
+pub fn in_memory_order(id: &str, store_id: &str) -> StoreOrder {
+    StoreOrder {
+        id: id.to_owned(),
+        store_id: store_id.to_owned(),
+        order_number: format!("INV-{}", id.chars().rev().take(6).collect::<String>()),
+        status: "pending".to_owned(),
+        payment_status: "unpaid".to_owned(),
+        total_amount: 0,
     }
 }

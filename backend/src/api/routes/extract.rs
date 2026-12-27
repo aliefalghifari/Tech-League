@@ -1,13 +1,15 @@
 //! Extractor Axum: body/query JSON yang konsisten, autentikasi Bearer, dan guard admin.
 
-use axum::extract::{FromRequest, FromRequestParts, Query, Request};
+use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, HeaderMap};
 use axum::http::request::Parts;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::api::AppState;
 use crate::api::error::ApiError;
+use crate::stores::{Store, StoreAuthorizationService, StoreContext};
 use crate::users::{PlatformRole, User};
 
 /// `Json` dengan rejection yang dipetakan ke error envelope API.
@@ -101,6 +103,34 @@ impl FromRequestParts<AppState> for AdminUser {
             ));
         }
         Ok(Self(user))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct StorePathParams {
+    #[serde(rename = "storeId")]
+    store_id: String,
+}
+
+/// Hasil verifikasi toko untuk handler: `StoreContext` dibangun setelah
+/// `AuthenticatedUser` (JWT) dan `store_members` (database) diperiksa.
+/// `storeId` selalu diambil dari nested route `/api/v1/stores/{storeId}/...`.
+pub struct VerifiedStore {
+    pub context: StoreContext,
+    pub store: Store,
+}
+
+impl FromRequestParts<AppState> for VerifiedStore {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let AuthenticatedUser(user) = AuthenticatedUser::from_request_parts(parts, state).await?;
+        let Path(params) = Path::<StorePathParams>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::validation("Parameter path tidak valid."))?;
+        let service = StoreAuthorizationService::new(state.store_access());
+        let (context, store) = service.get_store(&user, &params.store_id).await?;
+        Ok(Self { context, store })
     }
 }
 
