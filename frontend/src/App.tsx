@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from "react";
 import {
   ArrowLeft,
+  TriangleAlert as AlertTriangle,
   ChartNoAxesColumn,
   CircleAlert,
   Check,
@@ -365,7 +366,6 @@ function LoginFlow() {
           {formError && <p className={s.loginError} role="alert"><CircleAlert size={16} aria-hidden="true" />{formError}</p>}
           <div className={s.options}>
             <label className={s.remember}><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />Ingat saya</label>
-            <Link to="/lupa-password">Lupa kata sandi?</Link>
           </div>
           <button
             type="submit"
@@ -384,10 +384,10 @@ function LoginFlow() {
 type RegistrationStep = 1 | 2 | 3;
 
 function getPasswordStrength(password: string) {
-  if (!password) return 0;
-  return 1
-    + Number(password.length >= 8)
-    + Number(password.length >= 8 && /[a-z]/i.test(password) && /\d/.test(password));
+  return Number(password.length >= 8)
+    + Number(/[A-Z]/.test(password))
+    + Number(/\d/.test(password))
+    + Number(/[^A-Za-z0-9]/.test(password));
 }
 
 function RegisterFlow() {
@@ -402,6 +402,7 @@ function RegisterFlow() {
   const [formError, setFormError] = useState("");
   const [profileValidationAttempted, setProfileValidationAttempted] = useState(false);
   const [passwordAttempted, setPasswordAttempted] = useState(false);
+  const [passwordShakeKey, setPasswordShakeKey] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const strength = getPasswordStrength(password);
   const strengthText = strength === 0 ? "Belum diisi" : strength === 1 ? "Lemah" : strength === 2 ? "Cukup" : "Kuat";
@@ -411,6 +412,9 @@ function RegisterFlow() {
     { label: "Satu angka", valid: /\d/.test(password) },
     { label: "Satu karakter khusus", valid: /[^A-Za-z0-9]/.test(password) },
   ];
+  const allPasswordRulesMet = passwordRules.every((rule) => rule.valid);
+  const unmetPasswordRules = passwordRules.filter((rule) => !rule.valid);
+  const showPasswordWarning = passwordAttempted && !allPasswordRulesMet;
 
   function updateStep(nextStep: RegistrationStep) {
     setFormError("");
@@ -437,6 +441,7 @@ function RegisterFlow() {
     if (step === 2) {
       setPasswordAttempted(true);
       if (!passwordRules.every((rule) => rule.valid)) {
+        setPasswordShakeKey((key) => key + 1);
         return;
       }
       setStep(3);
@@ -535,6 +540,7 @@ function RegisterFlow() {
                   onChange={(event) => {
                     setPassword(event.target.value);
                     setFormError("");
+                    setPasswordAttempted(false);
                   }}
                 />
                 <button
@@ -547,11 +553,17 @@ function RegisterFlow() {
                   {showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
                 </button>
               </div>
-              <div className={s.passwordStrength} role="meter" aria-label="Kekuatan kata sandi" aria-valuemin={0} aria-valuemax={3} aria-valuenow={strength} aria-valuetext={strengthText} data-strength={strength}>
-                {[1, 2, 3].map((segment) => (
-                  <span className={s.passwordStrengthSegment} data-active={strength >= segment} key={segment} />
-                ))}
+              <div className={s.passwordStrength} role="meter" aria-label="Kekuatan kata sandi" aria-valuemin={0} aria-valuemax={4} aria-valuenow={strength} aria-valuetext={strengthText} data-strength={strength}>
+                {passwordRules.map((rule, index) => {
+                  const indicatorState = index < strength
+                    ? "valid"
+                    : passwordAttempted && !allPasswordRulesMet
+                      ? "invalid"
+                      : "empty";
+                  return <span className={s.passwordStrengthSegment} data-state={indicatorState} key={rule.label} />;
+                })}
               </div>
+              {showPasswordWarning && <p key={`password-warning-${passwordShakeKey}`} className={`${s.passwordWarning} ${passwordShakeKey > 0 ? s.passwordShake : ""}`} role="status" aria-live="polite"><AlertTriangle size={15} strokeWidth={2.2} aria-hidden="true" /><span>Kriteria belum terpenuhi: {unmetPasswordRules.map((rule) => rule.label).join(", ")}.</span></p>}
               <strong className={s.passwordStrengthLabel}>Kata Sandi {strengthText}</strong>
               <div className={s.passwordRules} id="register-password-hint">
                 {passwordRules.map((rule) => {
@@ -600,8 +612,10 @@ function RegisterFlow() {
           )}
           {formError && <p className={`${s.error} ${s.registerError}`} id="register-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{formError}</p>}
           <button
+            key={step === 2 ? `register-step-2-${passwordShakeKey}` : "register-submit"}
             type="submit"
-            className={`${s.authSubmit} flex items-center justify-center`}
+            className={`${s.authSubmit} ${step === 2 && passwordShakeKey > 0 ? s.passwordShake : ""} flex items-center justify-center`}
+            aria-disabled={step === 2 && !allPasswordRulesMet}
             disabled={isSubmitting}
           >
             {isSubmitting ? "Membuat akun..." : step === 3 ? "Buat Akun Toko" : "Lanjut"}
