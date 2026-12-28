@@ -4,6 +4,7 @@ import { ArrowRight, Menu, X } from "lucide-react";
 import styles from "./LandingPage.module.css";
 
 const assets = "/landing/";
+const landingContainer = "mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8";
 
 function DecorativeCircles({ tone, count = 4 }: { tone: "light" | "dark"; count?: number }) {
   const [circles] = useState(() => {
@@ -58,12 +59,14 @@ function Navbar() {
   }, []);
   return <header className={`${styles.header} ${scrolled ? styles.headerScrolled : ""}`}>
     <nav className={styles.nav} aria-label="Navigasi utama">
-      <a className={styles.logoLink} href="#beranda" aria-label="Software Kita Apa, kembali ke atas" onClick={() => setMobileOpen(false)}><Brand /></a>
-      <div className={styles.navMenu} data-open={mobileOpen} onClick={event => { if ((event.target as HTMLElement).closest('a[href^="#"]')) setMobileOpen(false); }}>
-        <div className={styles.navLinks}><a href="#fitur">Fitur</a><a href="#cara-kerja">Cara Kerja</a><a href="#preview">Preview</a></div>
-        <div className={styles.navActions}><Link to="/login">Masuk</Link><Link className={styles.navCta} to="/register">Daftar</Link></div>
+      <div className={`${styles.navInner} ${landingContainer}`}>
+        <a className={styles.logoLink} href="#beranda" aria-label="Software Kita Apa, kembali ke atas" onClick={() => setMobileOpen(false)}><Brand /></a>
+        <div className={styles.navMenu} data-open={mobileOpen} onClick={event => { if ((event.target as HTMLElement).closest('a[href^="#"]')) setMobileOpen(false); }}>
+          <div className={styles.navLinks}><a href="#fitur">Fitur</a><a href="#cara-kerja">Cara Kerja</a><a href="#preview">Preview</a></div>
+          <div className={styles.navActions}><Link to="/login">Masuk</Link><Link className={styles.navCta} to="/register">Daftar</Link></div>
+        </div>
+        <button className={styles.menuToggle} aria-label={mobileOpen ? "Tutup menu" : "Buka menu"} aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X size={21} /> : <Menu size={21} />}</button>
       </div>
-      <button className={styles.menuToggle} aria-label={mobileOpen ? "Tutup menu" : "Buka menu"} aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X size={21} /> : <Menu size={21} />}</button>
     </nav>
   </header>;
 }
@@ -102,7 +105,7 @@ function CircleDecoration({ className, depth = 32, delay = 0 }: { className: str
 function Hero() {
   return <section className={styles.hero} id="beranda">
     <DecorativeCircles tone="dark" />
-    <div className={styles.heroBody} data-reveal="right" data-stagger>
+    <div className={`${styles.heroBody} ${landingContainer}`} data-reveal="right" data-stagger>
       <div className={styles.heroCopy} data-stagger>
         <span className={styles.heroBadge}><img src={`${assets}106-2-99168ba62b2c3538.svg`} alt="" />Solusi Manajemen Toko #1</span>
         <h1>Urus toko,<br />tanpa <em>ribet.</em></h1>
