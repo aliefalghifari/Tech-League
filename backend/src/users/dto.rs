@@ -16,6 +16,7 @@ pub struct UserResponse {
     pub email: String,
     pub platform_role: PlatformRole,
     pub is_active: bool,
+    pub timezone: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -28,6 +29,7 @@ impl From<&User> for UserResponse {
             email: user.email.clone(),
             platform_role: user.platform_role,
             is_active: user.is_active,
+            timezone: user.timezone.clone(),
             created_at: user.created_at.clone(),
             updated_at: user.updated_at.clone(),
         }
@@ -68,6 +70,8 @@ pub struct CreateUserRequest {
     pub password: String,
     #[serde(default, rename = "platformRole", alias = "role")]
     pub platform_role: Option<PlatformRole>,
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +83,8 @@ pub struct UpdateUserRequest {
     pub email: Option<String>,
     #[serde(default, rename = "platformRole", alias = "role")]
     pub platform_role: Option<PlatformRole>,
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

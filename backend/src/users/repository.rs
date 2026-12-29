@@ -19,6 +19,8 @@ pub type RepositoryFuture<'a, T> =
 pub enum RepositoryError {
     /// Email sudah dipakai akun lain (termasuk beda kapitalisasi).
     DuplicateEmail,
+    /// Nama timezone bukan zona IANA yang dikenali PostgreSQL.
+    InvalidTimezone,
     Backend(String),
 }
 
@@ -26,6 +28,7 @@ impl fmt::Display for RepositoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateEmail => f.write_str("email sudah terdaftar"),
+            Self::InvalidTimezone => f.write_str("zona waktu tidak valid"),
             Self::Backend(detail) => write!(f, "kesalahan repository pengguna: {detail}"),
         }
     }
@@ -105,6 +108,7 @@ impl UserRepository for InMemoryUserRepository {
                 password_hash: user.password_hash,
                 platform_role: user.platform_role,
                 is_active: true,
+                timezone: user.timezone,
                 created_at: now.clone(),
                 updated_at: now,
             };
@@ -173,6 +177,9 @@ impl UserRepository for InMemoryUserRepository {
             if let Some(platform_role) = update.platform_role {
                 user.platform_role = platform_role;
             }
+            if let Some(timezone) = update.timezone {
+                user.timezone = timezone;
+            }
             user.updated_at = timestamp_now();
             Ok(Some(user.clone()))
         })
@@ -230,6 +237,7 @@ mod tests {
             email: email.to_owned(),
             password_hash: "hash".to_owned(),
             platform_role: PlatformRole::User,
+            timezone: "Asia/Jakarta".to_owned(),
         }
     }
 
@@ -310,6 +318,7 @@ mod tests {
                 full_name: Some("Nama Baru".to_owned()),
                 email: Some("baru@example.com".to_owned()),
                 platform_role: Some(PlatformRole::Admin),
+                timezone: Some("Asia/Makassar".to_owned()),
             },
         ))
         .expect("update")
@@ -317,6 +326,7 @@ mod tests {
         assert_eq!(updated.full_name, "Nama Baru");
         assert_eq!(updated.email, "baru@example.com");
         assert_eq!(updated.platform_role, PlatformRole::Admin);
+        assert_eq!(updated.timezone, "Asia/Makassar");
 
         assert!(futures_block_on(repo.deactivate(&created.id)).expect("deactivate"));
         assert!(

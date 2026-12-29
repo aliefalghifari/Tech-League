@@ -33,6 +33,20 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
 
+fn is_invalid_timezone(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("22023"))
+}
+
+async fn timezone_exists(pool: &sqlx::PgPool, timezone: &str) -> Result<bool, RepositoryError> {
+    let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1) AS ok")
+        .bind(timezone)
+        .fetch_one(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    row.try_get("ok")
+        .map_err(|err| RepositoryError::Backend(format!("cek timezone gagal: {err}")))
+}
+
 fn sanitize_detail(detail: &str) -> String {
     let sanitized = detail.trim();
     if sanitized.chars().count() > MAX_ERROR_DETAIL_CHARS {
@@ -47,6 +61,9 @@ fn sanitize_detail(detail: &str) -> String {
 fn map_sqlx_error(err: sqlx::Error) -> RepositoryError {
     if is_unique_violation(&err) {
         return RepositoryError::DuplicateEmail;
+    }
+    if is_invalid_timezone(&err) {
+        return RepositoryError::InvalidTimezone;
     }
     RepositoryError::Backend(format!(
         "query pengguna gagal: {}",
@@ -97,15 +114,20 @@ impl UserRepository for PostgresUserRepository {
 
     fn create(&self, user: NewUser) -> RepositoryFuture<'_, User> {
         Box::pin(async move {
+            if !timezone_exists(self.pool(), &user.timezone).await? {
+                return Err(RepositoryError::InvalidTimezone);
+            }
             let sql = format!(
-                "INSERT INTO users AS u (full_name, email, password_hash, platform_role, is_active) \
-                 VALUES ($1, $2, $3, $4, true) RETURNING {USER_COLUMNS}"
+                "INSERT INTO users AS u \
+                    (full_name, email, password_hash, platform_role, is_active, timezone) \
+                 VALUES ($1, $2, $3, $4, true, $5) RETURNING {USER_COLUMNS}"
             );
             let row = sqlx::query(&sql)
                 .bind(&user.full_name)
                 .bind(&user.email)
                 .bind(&user.password_hash)
                 .bind(user.platform_role.as_str())
+                .bind(&user.timezone)
                 .fetch_one(self.pool())
                 .await
                 .map_err(map_sqlx_error)?;
@@ -166,11 +188,17 @@ impl UserRepository for PostgresUserRepository {
             if !is_uuid(&id) {
                 return Ok(None);
             }
+            if let Some(timezone) = update.timezone.as_deref()
+                && !timezone_exists(self.pool(), timezone).await?
+            {
+                return Err(RepositoryError::InvalidTimezone);
+            }
             let sql = format!(
                 "UPDATE users AS u SET \
                     full_name = COALESCE($2, u.full_name), \
                     email = COALESCE($3, u.email), \
                     platform_role = COALESCE($4, u.platform_role), \
+                    timezone = COALESCE($5, u.timezone), \
                     updated_at = now() \
                  WHERE u.id = $1::uuid RETURNING {USER_COLUMNS}"
             );
@@ -180,6 +208,7 @@ impl UserRepository for PostgresUserRepository {
                 .bind(update.full_name.as_deref())
                 .bind(update.email.as_deref())
                 .bind(role)
+                .bind(update.timezone.as_deref())
                 .fetch_optional(self.pool())
                 .await
                 .map_err(map_sqlx_error)?;

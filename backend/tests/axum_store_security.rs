@@ -1165,6 +1165,7 @@ async fn concurrent_deactivation_blocks_mutation_and_inactive_read_is_rejected()
         password_hash: password_hash.clone(),
         platform_role: PlatformRole::User,
         is_active: true,
+        timezone: "Asia/Jakarta".to_owned(),
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
     };
@@ -1248,6 +1249,7 @@ async fn store_order_repository_scopes_by_store_and_membership() {
         password_hash: password_hash.clone(),
         platform_role: PlatformRole::User,
         is_active: true,
+        timezone: "Asia/Jakarta".to_owned(),
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
     };

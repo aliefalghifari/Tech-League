@@ -4,6 +4,7 @@ pub mod auth;
 pub mod cookie;
 pub mod cors;
 pub mod extract;
+pub mod fixed_expenses;
 pub mod orders;
 pub mod stores;
 pub mod users;
@@ -40,5 +41,33 @@ pub fn api_v1_routes() -> Router<AppState> {
         .route(
             "/stores/{storeId}/orders/{orderId}",
             get(orders::detail).patch(orders::update),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-templates",
+            get(fixed_expenses::list_templates).post(fixed_expenses::create_template),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-templates/{templateId}",
+            get(fixed_expenses::detail_template).patch(fixed_expenses::update_template),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-templates/{templateId}/activate",
+            post(fixed_expenses::activate_template),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-templates/{templateId}/deactivate",
+            post(fixed_expenses::deactivate_template),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-reminders",
+            get(fixed_expenses::list_reminders),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-reminders/{reminderId}",
+            get(fixed_expenses::detail_reminder),
+        )
+        .route(
+            "/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm",
+            post(fixed_expenses::confirm_reminder),
         )
 }

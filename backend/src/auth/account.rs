@@ -15,6 +15,7 @@ pub struct RegisterInput {
     pub full_name: String,
     pub email: String,
     pub password: String,
+    pub timezone: Option<String>,
 }
 
 pub struct LoginInput {
@@ -45,6 +46,12 @@ pub async fn register<R: UserRepository + ?Sized>(
     let full_name = validation::normalize_name(&input.full_name)?;
     let email = validation::normalize_email(&input.email)?;
     validation::validate_password(&input.password)?;
+    let timezone = validation::normalize_timezone(
+        input
+            .timezone
+            .as_deref()
+            .unwrap_or(validation::DEFAULT_TIMEZONE),
+    )?;
     let password_hash = hash_password_async(input.password)
         .await
         .map_err(hash_error)?;
@@ -54,6 +61,7 @@ pub async fn register<R: UserRepository + ?Sized>(
         email,
         password_hash,
         platform_role: PlatformRole::User,
+        timezone,
     })
     .await
     .map_err(map_repository_error)
@@ -111,6 +119,7 @@ mod tests {
             full_name: "Alief".to_owned(),
             email: email.to_owned(),
             password: "kata-sandi-kuat".to_owned(),
+            timezone: None,
         }
     }
 
@@ -202,6 +211,7 @@ mod tests {
             password_hash,
             platform_role: PlatformRole::User,
             is_active: false,
+            timezone: "Asia/Jakarta".to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp,
         });

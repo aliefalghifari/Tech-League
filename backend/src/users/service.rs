@@ -16,6 +16,7 @@ pub struct CreateUserInput {
     pub email: String,
     pub password: String,
     pub platform_role: PlatformRole,
+    pub timezone: Option<String>,
 }
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub struct UpdateUserInput {
     pub full_name: Option<String>,
     pub email: Option<String>,
     pub platform_role: Option<PlatformRole>,
+    pub timezone: Option<String>,
 }
 
 pub struct ListUsersInput {
@@ -34,6 +36,10 @@ pub struct ListUsersInput {
 pub(crate) fn map_repository_error(err: RepositoryError) -> DomainError {
     match err {
         RepositoryError::DuplicateEmail => DomainError::conflict("Email sudah terdaftar."),
+        RepositoryError::InvalidTimezone => DomainError::validation_field(
+            "timezone",
+            "Zona waktu harus berupa nama IANA yang valid, misalnya Asia/Jakarta.",
+        ),
         RepositoryError::Backend(detail) => DomainError::internal(detail),
     }
 }
@@ -49,6 +55,12 @@ pub async fn create_user<R: UserRepository + ?Sized>(
     let full_name = validation::normalize_name(&input.full_name)?;
     let email = validation::normalize_email(&input.email)?;
     validation::validate_password(&input.password)?;
+    let timezone = validation::normalize_timezone(
+        input
+            .timezone
+            .as_deref()
+            .unwrap_or(validation::DEFAULT_TIMEZONE),
+    )?;
     let password_hash = hash_password_async(input.password)
         .await
         .map_err(hash_error)?;
@@ -58,6 +70,7 @@ pub async fn create_user<R: UserRepository + ?Sized>(
         email,
         password_hash,
         platform_role: input.platform_role,
+        timezone,
     })
     .await
     .map_err(map_repository_error)
@@ -110,7 +123,11 @@ pub async fn update_user<R: UserRepository + ?Sized>(
     id: &str,
     input: UpdateUserInput,
 ) -> Result<User, DomainError> {
-    if input.full_name.is_none() && input.email.is_none() && input.platform_role.is_none() {
+    if input.full_name.is_none()
+        && input.email.is_none()
+        && input.platform_role.is_none()
+        && input.timezone.is_none()
+    {
         return Err(DomainError::validation(
             "Tidak ada field pengguna yang diperbarui.",
         ));
@@ -127,6 +144,11 @@ pub async fn update_user<R: UserRepository + ?Sized>(
             .map(validation::normalize_email)
             .transpose()?,
         platform_role: input.platform_role,
+        timezone: input
+            .timezone
+            .as_deref()
+            .map(validation::normalize_timezone)
+            .transpose()?,
     };
 
     repo.update(id, update)
@@ -157,6 +179,7 @@ mod tests {
             email: email.to_owned(),
             password: "kata-sandi-kuat".to_owned(),
             platform_role,
+            timezone: None,
         }
     }
 
@@ -229,6 +252,7 @@ mod tests {
                 full_name: Some("  Nama Baru  ".to_owned()),
                 email: Some("baru@example.com".to_owned()),
                 platform_role: Some(PlatformRole::Admin),
+                timezone: Some("Asia/Makassar".to_owned()),
             },
         )
         .await
@@ -236,6 +260,7 @@ mod tests {
         assert_eq!(updated.full_name, "Nama Baru");
         assert_eq!(updated.email, "baru@example.com");
         assert_eq!(updated.platform_role, PlatformRole::Admin);
+        assert_eq!(updated.timezone, "Asia/Makassar");
 
         deactivate_user(&repo, &user.id).await.expect("deactivate");
         let stored = get_user(&repo, &user.id).await.expect("get");

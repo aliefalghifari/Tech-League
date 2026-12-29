@@ -136,6 +136,19 @@ TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
 cargo test --offline --test fin02_income_recording
 ```
 
+Integration test pengeluaran tetap (`tests/fin03a_fixed_expense.rs`, FIN-03A) memakai database test
+bermigrasi sampai `0011_fixed_expense_templates_reminders.sql` dengan TLS + CA root (route Axum
+memakai `SqlxPool`). Test mencakup validasi template/kategori, otorisasi owner/staff/non-member/
+lintas toko, generation on-demand/catch-up/konkurensi, timezone pengguna, konfirmasi pembayaran
+atomik ke `financial_transactions`/`financial_cash_movements`, rollback, dan duplikat konkuren:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
+cargo test --offline --test fin03a_fixed_expense
+```
+
 Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
 database test bermigrasi yang sama dengan TLS + CA root. Test mencakup AuthN/platform AuthZ,
 rate limit `register`/`login`/`refresh` (termasuk tanpa efek samping DB), otorisasi toko
@@ -164,4 +177,6 @@ cargo clippy --all-targets --offline -- -D warnings
 ```
 
 Catatan: Clippy saat ini masih gagal pada 2 lint legacy `too_many_arguments`
-(`src/domain/qc/service.rs`, `src/domain/sales/service.rs`) yang berada di luar scope AXUM-05.
+(`src/domain/qc/service.rs`, `src/domain/sales/service.rs`) yang berada di luar scope AXUM-05
+(ditambah 1 warning legacy `unused variable` di `tests/http_api.rs` saat seluruh target diperiksa);
+file FIN-03A lolos clippy dengan allow lint legacy tersebut.

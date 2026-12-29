@@ -27,6 +27,7 @@ pub async fn create(
             email: payload.email,
             password: payload.password,
             platform_role: payload.platform_role.unwrap_or_default(),
+            timezone: payload.timezone,
         },
     )
     .await?;
@@ -81,6 +82,7 @@ pub async fn update(
             full_name: payload.full_name,
             email: payload.email,
             platform_role: payload.platform_role,
+            timezone: payload.timezone,
         },
     )
     .await?;

@@ -85,6 +85,8 @@ pub struct User {
     pub password_hash: String,
     pub platform_role: PlatformRole,
     pub is_active: bool,
+    /// Nama timezone IANA pengguna (mis. `Asia/Jakarta`) untuk tanggal lokal.
+    pub timezone: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -107,6 +109,7 @@ pub struct NewUser {
     pub email: String,
     pub password_hash: String,
     pub platform_role: PlatformRole,
+    pub timezone: String,
 }
 
 /// Perubahan parsial; `None` berarti field tidak diubah.
@@ -115,11 +118,15 @@ pub struct UpdateUser {
     pub full_name: Option<String>,
     pub email: Option<String>,
     pub platform_role: Option<PlatformRole>,
+    pub timezone: Option<String>,
 }
 
 impl UpdateUser {
     pub fn is_empty(&self) -> bool {
-        self.full_name.is_none() && self.email.is_none() && self.platform_role.is_none()
+        self.full_name.is_none()
+            && self.email.is_none()
+            && self.platform_role.is_none()
+            && self.timezone.is_none()
     }
 }
 

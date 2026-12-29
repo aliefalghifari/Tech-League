@@ -30,6 +30,7 @@ pub async fn register(
             full_name: payload.full_name,
             email: payload.email,
             password: payload.password,
+            timezone: payload.timezone,
         },
     )
     .await?;

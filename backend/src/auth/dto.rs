@@ -11,6 +11,8 @@ pub struct RegisterRequest {
     pub full_name: String,
     pub email: String,
     pub password: String,
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

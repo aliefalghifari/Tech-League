@@ -32,6 +32,7 @@ fn seeded_state(max_attempts: usize) -> AppState {
         password_hash: hash_password(ADMIN_PASSWORD).expect("hash admin"),
         platform_role: PlatformRole::Admin,
         is_active: true,
+        timezone: "Asia/Jakarta".to_owned(),
         created_at: "2026-01-01T00:00:00Z".to_owned(),
         updated_at: "2026-01-01T00:00:00Z".to_owned(),
     });

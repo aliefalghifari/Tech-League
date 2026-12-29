@@ -6,6 +6,9 @@ pub const MIN_PASSWORD_CHARS: usize = 8;
 pub const MAX_PASSWORD_CHARS: usize = 128;
 pub const MAX_NAME_CHARS: usize = 120;
 pub const MAX_EMAIL_CHARS: usize = 254;
+pub const MAX_TIMEZONE_CHARS: usize = 64;
+/// Default kompatibilitas untuk akun lama/registrasi tanpa field `timezone`.
+pub const DEFAULT_TIMEZONE: &str = "Asia/Jakarta";
 
 /// Trim nama dan pastikan panjangnya wajar.
 pub fn normalize_name(raw: &str) -> Result<String, DomainError> {
@@ -24,6 +27,26 @@ pub fn normalize_name(raw: &str) -> Result<String, DomainError> {
         ));
     }
     Ok(name.to_owned())
+}
+
+/// Validasi bentuk nama timezone IANA; keberadaan nama di PostgreSQL
+/// diverifikasi oleh repository persisten.
+pub fn normalize_timezone(raw: &str) -> Result<String, DomainError> {
+    let timezone = raw.trim();
+    let length = timezone.chars().count();
+    let valid_shape = (1..=MAX_TIMEZONE_CHARS).contains(&length)
+        && !timezone.starts_with('/')
+        && !timezone.ends_with('/')
+        && timezone
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '-' | '/'));
+    if !valid_shape {
+        return Err(DomainError::validation_field(
+            "timezone",
+            "Zona waktu harus berupa nama IANA yang valid, misalnya Asia/Jakarta.",
+        ));
+    }
+    Ok(timezone.to_owned())
 }
 
 /// Validasi format email lalu normalisasi ke huruf kecil.
@@ -96,6 +119,20 @@ mod tests {
         assert!(normalize_email("bukan-email").is_err());
         assert!(normalize_email("a@localhost").is_err());
         assert!(normalize_email("a b@example.com").is_err());
+    }
+
+    #[test]
+    fn normalizes_and_validates_timezone() {
+        assert_eq!(
+            normalize_timezone(" Asia/Jakarta ").expect("timezone valid"),
+            "Asia/Jakarta"
+        );
+        assert!(normalize_timezone("UTC").is_ok());
+        assert!(normalize_timezone("America/Argentina/Buenos_Aires").is_ok());
+        assert!(normalize_timezone("").is_err());
+        assert!(normalize_timezone("Asia Jakarta").is_err());
+        assert!(normalize_timezone("/Asia/Jakarta").is_err());
+        assert!(normalize_timezone(&"a".repeat(MAX_TIMEZONE_CHARS + 1)).is_err());
     }
 
     #[test]

@@ -32,6 +32,9 @@ const LIST_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
 const CREATE_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner];
 const VIEW_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
 const UPDATE_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner];
+// FIN-03A: seluruh operasi fixed expense (template dan reminder) boleh
+// dilakukan owner maupun staff sesuai keputusan produk.
+const FIN03_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
 
 /// Operasi toko yang membutuhkan pemeriksaan role toko.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +51,14 @@ pub enum StoreAction {
     ViewOrder,
     /// Mengubah status/pembayaran/catatan pesanan: hanya `owner`.
     UpdateOrder,
+    /// Melihat daftar/detail template pengeluaran tetap: `owner` dan `staff`.
+    ViewFixedExpenseTemplates,
+    /// Mengelola template pengeluaran tetap: `owner` dan `staff`.
+    ManageFixedExpenseTemplates,
+    /// Melihat daftar/detail reminder pengeluaran tetap: `owner` dan `staff`.
+    ViewFixedExpenseReminders,
+    /// Mengonfirmasi pembayaran reminder pengeluaran tetap: `owner` dan `staff`.
+    ConfirmFixedExpenseReminder,
 }
 
 /// Daftar role yang diizinkan untuk sebuah operasi toko.
@@ -59,6 +70,10 @@ pub fn allowed_roles(action: StoreAction) -> &'static [StoreRole] {
         StoreAction::CreateOrder => CREATE_ORDER_ROLES,
         StoreAction::ViewOrder => VIEW_ORDER_ROLES,
         StoreAction::UpdateOrder => UPDATE_ORDER_ROLES,
+        StoreAction::ViewFixedExpenseTemplates
+        | StoreAction::ManageFixedExpenseTemplates
+        | StoreAction::ViewFixedExpenseReminders
+        | StoreAction::ConfirmFixedExpenseReminder => FIN03_ROLES,
     }
 }
 
@@ -411,6 +426,7 @@ mod tests {
             password_hash: "hash".to_owned(),
             platform_role: PlatformRole::User,
             is_active: active,
+            timezone: "Asia/Jakarta".to_owned(),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-01T00:00:00Z".to_owned(),
         }
@@ -438,12 +454,25 @@ mod tests {
         assert!(role_allows(StoreRole::Staff, StoreAction::ViewOrder));
         assert!(!role_allows(StoreRole::Staff, StoreAction::UpdateOrder));
         for action in [
+            StoreAction::ViewFixedExpenseTemplates,
+            StoreAction::ManageFixedExpenseTemplates,
+            StoreAction::ViewFixedExpenseReminders,
+            StoreAction::ConfirmFixedExpenseReminder,
+        ] {
+            assert!(role_allows(StoreRole::Owner, action));
+            assert!(role_allows(StoreRole::Staff, action));
+        }
+        for action in [
             StoreAction::ViewStore,
             StoreAction::ManageStore,
             StoreAction::ListOrders,
             StoreAction::CreateOrder,
             StoreAction::ViewOrder,
             StoreAction::UpdateOrder,
+            StoreAction::ViewFixedExpenseTemplates,
+            StoreAction::ManageFixedExpenseTemplates,
+            StoreAction::ViewFixedExpenseReminders,
+            StoreAction::ConfirmFixedExpenseReminder,
         ] {
             for role in [StoreRole::Owner, StoreRole::Staff] {
                 assert_eq!(

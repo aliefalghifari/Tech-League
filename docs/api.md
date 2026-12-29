@@ -95,6 +95,15 @@ Response list:
 | POST | `/stores/{storeId}/orders` | owner toko | Buat pesanan (AXUM-10) |
 | GET | `/stores/{storeId}/orders/{orderId}` | anggota toko | Detail pesanan (AXUM-10) |
 | PATCH | `/stores/{storeId}/orders/{orderId}` | owner toko | Ubah status/pembayaran/catatan + efek stok/finansial (AXUM-10) |
+| GET | `/stores/{storeId}/fixed-expense-templates` | anggota toko | Daftar template pengeluaran tetap (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-templates` | anggota toko | Buat template pengeluaran tetap (FIN-03A) |
+| GET | `/stores/{storeId}/fixed-expense-templates/{templateId}` | anggota toko | Detail template pengeluaran tetap (FIN-03A) |
+| PATCH | `/stores/{storeId}/fixed-expense-templates/{templateId}` | anggota toko | Ubah konfigurasi template untuk reminder yang belum terbentuk (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-templates/{templateId}/activate` | anggota toko | Aktifkan kembali template dengan Continue Recurrence (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-templates/{templateId}/deactivate` | anggota toko | Nonaktifkan generation template tanpa mengubah reminder lama (FIN-03A) |
+| GET | `/stores/{storeId}/fixed-expense-reminders` | anggota toko | Generate on-demand + daftar reminder (FIN-03A) |
+| GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | anggota toko | Detail reminder (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | anggota toko | Konfirmasi pembayaran + buat expense/cash outflow atomik (FIN-03A) |
 
 ---
 
@@ -458,7 +467,7 @@ Request: `{ "checks"?: [{ "id": "check-uuid", "passed": true, "note"?: "..." }],
 
 ## Endpoint AuthN & User Management (AXUM-06 — PostgreSQL)
 
-Status: **aktif dan persisten di PostgreSQL**. Endpoint ini terdaftar di router Axum (`GET /health` + `/api/v1/auth/*` + `/api/v1/users/*` + `/api/v1/stores` + `/api/v1/stores/{storeId}` + nested `/api/v1/stores/{storeId}/orders*`) dan memakai `SqlxPool` bersama yang dibuat sekali saat startup (`AppState::from_config`) dengan `PostgresUserRepository`, `PostgresStoreMembershipRepository`, dan `PostgresStoreRepository`. Pool memakai TLS wajib `VerifyFull` (AXUM-05); kegagalan koneksi/TLS membuat startup gagal, tanpa fallback in-memory pada jalur production. Skema pengguna berasal dari `0004_users_auth_and_store_members.sql`; refresh session dari `0005_refresh_sessions.sql` (aman diterapkan pada Supabase yang sudah memiliki tabel `refresh_sessions`). Implementasi store-scoped lama (`register` dengan `storeName`/`storeCategoryCode`, token opaque + sesi DB) tetap dipertahankan di server sinkron legacy untuk test. Pada binary utama (`axum::serve`), path `/api/v1/auth/*` mengikuti kontrak bagian ini.
+Status: **aktif dan persisten di PostgreSQL**. Endpoint ini terdaftar di router Axum (`GET /health` + `/api/v1/auth/*` + `/api/v1/users/*` + `/api/v1/stores` + `/api/v1/stores/{storeId}` + nested `/api/v1/stores/{storeId}/orders*` + nested `/api/v1/stores/{storeId}/fixed-expense-*`) dan memakai `SqlxPool` bersama yang dibuat sekali saat startup (`AppState::from_config`) dengan `PostgresUserRepository`, `PostgresStoreMembershipRepository`, dan `PostgresStoreRepository`. Pool memakai TLS wajib `VerifyFull` (AXUM-05); kegagalan koneksi/TLS membuat startup gagal, tanpa fallback in-memory pada jalur production. Skema pengguna berasal dari `0004_users_auth_and_store_members.sql` (kolom `users.timezone` ditambahkan migration `0011_fixed_expense_templates_reminders.sql`); refresh session dari `0005_refresh_sessions.sql` (aman diterapkan pada Supabase yang sudah memiliki tabel `refresh_sessions`). Implementasi store-scoped lama (`register` dengan `storeName`/`storeCategoryCode`, token opaque + sesi DB) tetap dipertahankan di server sinkron legacy untuk test. Pada binary utama (`axum::serve`), path `/api/v1/auth/*` mengikuti kontrak bagian ini.
 
 Pemisahan role:
 - **Platform-level role** (`platformRole`): hanya `user` atau `admin`. Registrasi publik selalu `user`; client tidak dapat mengirim role lewat body.
@@ -470,6 +479,7 @@ Konvensi tambahan:
 - Extractor `AuthenticatedUser` memvalidasi format Bearer, signature, expiration, klaim `role`, keberadaan user di PostgreSQL, status aktif, dan kecocokan role klaim dengan `platformRole` tersimpan. Missing/invalid/expired/legacy token tanpa `role` → `401 UNAUTHENTICATED`; role tidak mencukupi → `403 FORBIDDEN`.
 - Refresh token opaque acak 32 byte (64 karakter hex) hanya dikirim lewat cookie `scm_refresh` (`HttpOnly; Path=/api/v1/auth; SameSite=Lax; Max-Age=<TTL refresh>; Secure` bila `COOKIE_SECURE=true`); database hanya menyimpan hash SHA-256-nya di `refresh_sessions.token_hash`. Refresh token tidak pernah muncul di body JSON.
 - Email disimpan/dicocokkan dalam huruf kecil. Password 8–128 karakter, disimpan sebagai hash Argon2id dan tidak pernah dikembalikan.
+- **Timezone pengguna**: `users.timezone` (IANA, default `Asia/Jakarta` untuk akun lama/registrasi tanpa field) dipakai untuk tanggal kalender lokal operasi FIN-03A. Nilai divalidasi terhadap `pg_timezone_names` PostgreSQL; nama tidak valid → `400 VALIDATION_ERROR` dengan field `timezone`. Sumber ini hanya berasal dari profil pengguna terautentikasi (bukan IP/header/server timezone).
 - Rate limit per IP untuk `register`/`login`/`refresh` → `429 RATE_LIMITED` + header `Retry-After`.
 - DTO memakai `deny_unknown_fields`: field asing (mis. `role`/`platformRole` saat registrasi, `passwordHash` saat PATCH) → `400 VALIDATION_ERROR`.
 
@@ -486,10 +496,10 @@ Konvensi tambahan:
 | PATCH | `/users/{id}` | admin | Ubah `fullName`/`email`/`platformRole` |
 | DELETE | `/users/{id}` | admin | Nonaktifkan akun (soft delete) |
 
-DTO `User`: `{ "id": "uuid", "fullName": "...", "email": "...", "platformRole": "user" | "admin", "isActive": true, "createdAt": "...", "updatedAt": "..." }` (tanpa password/hash). Field `createdAt`/`updatedAt` berformat RFC3339 UTC.
+DTO `User`: `{ "id": "uuid", "fullName": "...", "email": "...", "platformRole": "user" | "admin", "isActive": true, "timezone": "Asia/Jakarta", "createdAt": "...", "updatedAt": "..." }` (tanpa password/hash). Field `createdAt`/`updatedAt` berformat RFC3339 UTC.
 
 ### `POST /auth/register` (publik)
-Request: `{ "fullName", "email", "password" }` (`name` diterima sebagai alias transisi). Field privilege (`role`, `platformRole`, `isAdmin`, dll.) ditolak `400`.
+Request: `{ "fullName", "email", "password", "timezone"?: "<IANA>" }` (`name` diterima sebagai alias transisi; `timezone` opsional default `Asia/Jakarta`). Field privilege (`role`, `platformRole`, `isAdmin`, dll.) ditolak `400`. Timezone tidak valid/tidak dikenal PostgreSQL → `400 VALIDATION_ERROR` field `timezone`.
 `201`: `{ "message": "Registrasi berhasil.", "user": User }`. Akun aktif dengan `platformRole = "user"`.
 `400` validasi · `409 CONFLICT` email sudah terdaftar · `429` rate limit.
 
@@ -510,8 +520,8 @@ Tidak memerlukan body; token dibaca dari cookie `scm_refresh`. Server melakukan 
 Memerlukan Bearer JWT valid; tanpa JWT valid → `401`. Bila cookie `scm_refresh` ada, refresh session terkait milik pengguna dicabut di PostgreSQL. `204` tanpa body + `Set-Cookie: scm_refresh=; HttpOnly; Path=/api/v1/auth; SameSite=Lax; Max-Age=0` (+ `Secure` bila dikonfigurasi). Akun dan data bisnis tidak dihapus; refresh token lama tidak dapat digunakan lagi. Access token JWT yang sudah diterbitkan tetap valid secara stateless sampai expiration (keputusan MVP; tidak ada denylist/versioning).
 
 ### `POST /users` (admin)
-Request: `{ "fullName", "email", "password", "platformRole"?: "user" | "admin" }` (default `user`; alias transisi `name`/`role` diterima; `owner`/`staff` ditolak `400`).
-`201`: `{ "user": User }`. `400` · `401` · `403` bukan admin · `409` email duplikat.
+Request: `{ "fullName", "email", "password", "platformRole"?: "user" | "admin", "timezone"?: "<IANA>" }` (default `platformRole` `user`, default `timezone` `Asia/Jakarta`; alias transisi `name`/`role` diterima; `owner`/`staff` ditolak `400`).
+`201`: `{ "user": User }`. `400` validasi (termasuk timezone tidak valid) · `401` · `403` bukan admin · `409` email duplikat.
 
 ### `GET /users` (admin)
 Query: `page` (default 1), `limit` (default 20, 1–100), `search` (nama/email, case-insensitive, maks 100 karakter).
@@ -521,7 +531,7 @@ Query: `page` (default 1), `limit` (default 20, 1–100), `search` (nama/email, 
 `200`: `{ "user": User }`. `400` UUID tidak valid · `401` · `403` · `404`.
 
 ### `PATCH /users/{id}` (admin)
-Request: kombinasi `fullName`, `email`, `platformRole` (alias `name`/`role`); minimal satu field. Password/hash dan nilai `owner`/`staff` tidak diterima (`400`).
+Request: kombinasi `fullName`, `email`, `platformRole`, `timezone` (alias `name`/`role`); minimal satu field. Password/hash, nilai `owner`/`staff`, dan timezone tidak valid/tidak dikenal ditolak (`400`).
 `200`: `{ "user": User }`. `400` · `401` · `403` · `404` · `409` email duplikat.
 
 ### `DELETE /users/{id}` (admin)
@@ -541,11 +551,11 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 
 Fondasi otorisasi toko membaca keanggotaan dari tabel `store_members` (SQLx, query parameterized) berdasarkan `(user_id, store_id)` dan role toko (`owner`/`staff`). Pemeriksaan dilakukan di backend pada setiap request: `AuthenticatedUser` memvalidasi JWT dan akun platform terlebih dahulu, lalu authorization layer memeriksa keanggotaan/role toko. Tidak ada pembacaan `users.role`/`users.store_id` legacy untuk keputusan ini. `platformRole = "admin"` **tidak** otomatis menjadi `owner`/`staff` toko mana pun; admin tetap harus punya baris `store_members` yang sah.
 
-Aturan role toko per operasi (AXUM-09/AXUM-10):
-- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), serta seluruh operasi pesanan (list, create, detail, update).
-- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko.
+Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A):
+- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), serta seluruh operasi pesanan (list, create, detail, update) dan seluruh operasi pengeluaran tetap FIN-03A.
+- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap).
 - `POST /stores`: tidak membutuhkan role toko yang sudah ada; setiap user aktif terautentikasi dapat membuat toko baru dan otomatis menjadi `owner` toko tersebut.
-- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`.
+- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`.
 - Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH` toko atau create/update pesanan) → `403 FORBIDDEN`.
 - `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi. Pembuatan toko lewat `POST /stores` selalu membuat role `owner` untuk pemanggil; role tidak dapat dikirim di body.
 
@@ -558,6 +568,13 @@ Aturan role toko per operasi (AXUM-09/AXUM-10):
 | POST | `/stores/{storeId}/orders` | JWT + `owner` toko | Buat pesanan (AXUM-10) |
 | GET | `/stores/{storeId}/orders/{orderId}` | JWT + anggota toko (`owner`/`staff`) | Detail pesanan (AXUM-10) |
 | PATCH | `/stores/{storeId}/orders/{orderId}` | JWT + `owner` toko | Ubah pesanan + efek stok/finansial (AXUM-10) |
+| GET/POST | `/stores/{storeId}/fixed-expense-templates` | JWT + anggota toko (`owner`/`staff`) | Daftar/buat template pengeluaran tetap (FIN-03A) |
+| GET/PATCH | `/stores/{storeId}/fixed-expense-templates/{templateId}` | JWT + anggota toko (`owner`/`staff`) | Detail/ubah template pengeluaran tetap (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-templates/{templateId}/activate` | JWT + anggota toko (`owner`/`staff`) | Aktifkan lagi template dengan Continue Recurrence (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-templates/{templateId}/deactivate` | JWT + anggota toko (`owner`/`staff`) | Nonaktifkan generation template (FIN-03A) |
+| GET | `/stores/{storeId}/fixed-expense-reminders` | JWT + anggota toko (`owner`/`staff`) | Daftar reminder + generation on-demand (FIN-03A) |
+| GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | JWT + anggota toko (`owner`/`staff`) | Detail reminder (FIN-03A) |
+| POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | JWT + anggota toko (`owner`/`staff`) | Konfirmasi pembayaran reminder (FIN-03A) |
 
 ### `POST /stores` (JWT user aktif; AXUM-10)
 Request: `{ "name": "...", "categoryId": 1 }` — `name` trim 1–120 karakter; `categoryId` harus ID kategori toko yang ada di `store_categories` (`400 VALIDATION_ERROR` jika nama kosong/terlalu panjang atau kategori tidak ada). Field asing (`role`, `storeId`, dll.) ditolak `400 VALIDATION_ERROR`.
@@ -607,6 +624,54 @@ Request: `{ "name": "..." }` (trim, 1–120 karakter). Field asing (`storeId`, `
 - `POST /api/v1/stores` memanggil `domain::finance::provision_store_defaults` di transaksi pembuatan toko + membership `owner`; kegagalan provisioning me-rollback semuanya.
 - Migration `0010_stock_movement_actor_store_members.sql` memperbarui trigger `stock_movements_integrity` agar `created_by` validasi melalui `store_members` toko produk (fallback `users.store_id` hanya untuk data legacy); runtime Axum tidak membaca `users.store_id`.
 - Test integrasi PostgreSQL melalui router Axum aktif: `backend/tests/axum_orders_finance.rs` (provisioning toko sukses/gagal rollback, matriks role & isolasi tenant, siklus order + income/inflow FIN-02, rollback/retry, race pencabutan membership).
+
+---
+
+## Pengeluaran Tetap (FIN-03A — PostgreSQL)
+
+Status: **aktif** di router Axum. Semua route berada di bawah `/api/v1/stores/{storeId}/fixed-expense-*`, memakai JWT `AuthenticatedUser` + `store_members` (owner **dan** staff boleh melakukan semua operasi), dan menjalankan verifikasi otorisasi di dalam transaksi PostgreSQL yang sama dengan query/mutasi (`users FOR SHARE` → `store_members FOR UPDATE`). `storeId`, `templateId`, dan `reminderId` hanya diambil dari path; ID bukan UUID → `400 VALIDATION_ERROR`; body memakai `deny_unknown_fields` (`storeId`/`role`/`timezone` di body ditolak `400`). Non-member atau resource toko lain → `404 NOT_FOUND`; akun nonaktif/token invalid → `401 UNAUTHENTICATED`.
+
+### Template dan recurrence
+- `Template`: `{ "id", "storeId", "name", "estimatedAmount", "expenseCategoryId", "cycleStartDate", "frequency", "isActive", "createdAt", "updatedAt" }`; `cycleStartDate`/tanggal response berformat `YYYY-MM-DD`; `frequency` = `weekly` | `monthly` | `yearly`.
+- Template hanya menerima kategori milik toko yang sama dengan `transaction_type = expense` dan `expense_type = fixed` yang aktif (`400 VALIDATION_ERROR` field `expenseCategoryId` untuk kategori salah/toko lain/tidak ada/tidak aktif). `estimatedAmount` wajib integer positif; `name` trim 1–120 karakter.
+- `cycleStartDate` adalah due date occurrence pertama; tidak ada occurrence sebelum tanggal ini. Recurrence memakai PostgreSQL `DATE`/kalender: weekly +7 hari kalender; monthly mempertahankan preferred day anchor dan clamp ke akhir bulan tujuan; yearly mempertahankan preferred month/day anchor dan clamp (mis. 29 Feb → 28 Feb tahun non-kabisat → 29 Feb tahun kabisat berikutnya). Anchor asli tidak pernah dihitung ulang dari hasil clamp sehingga tidak drift.
+- Perubahan konfigurasi (`PATCH`) hanya memengaruhi reminder yang belum terbentuk; snapshot reminder yang sudah ada tidak pernah diubah. `PATCH` menerima kombinasi field `name`, `estimatedAmount`, `expenseCategoryId`, `cycleStartDate`, `frequency` (minimal satu; nilai `null` ditolak `400`).
+- Deaktivasi menghentikan generation baru tanpa mengubah reminder historis. Reaktivasi memakai **Continue Recurrence**: anchor dan jadwal semula dipertahankan, termasuk generation catch-up occurrence eligible yang terlewat selama nonaktif.
+
+### Reminder, generation, dan timezone
+- `Reminder`: `{ "id", "storeId", "templateId", "dueDate", "snapshotName", "snapshotEstimatedAmount", "snapshotExpenseCategoryId", "status", "actualTransactionId", "confirmedAt", "createdAt", "updatedAt" }`; `status` = `pending` | `overdue` | `confirmed`. Nilai `null` untuk `actualTransactionId`/`confirmedAt` sebelum konfirmasi.
+- Generation bersifat **on-demand** (tanpa scheduler): dijalankan setiap `GET` daftar/detail reminder dan konfirmasi di dalam konteks toko yang sudah diotorisasi. Occurrence eligible saat tanggal lokal pengguna `today >= due_date - 7 hari kalender` (termasuk tepat H-7); semua occurrence eligible yang terlewat dikejar, termasuk yang sudah lewat jatuh tempo. Unique database `(template_id, due_date)` + `ON CONFLICT DO NOTHING` aman untuk request bersamaan.
+- Tanggal lokal `today` dihitung di SQL memakai `users.timezone` milik pengguna terautentikasi (`now() AT TIME ZONE timezone`), tanpa mengubah session timezone koneksi pooled. Timezone tidak diambil dari IP/header/server.
+- Status dibaca/dibentuk: `today <= due_date` → `pending`; `today > due_date` → `overdue`; setelah konfirmasi berhasil → `confirmed`. `overdue` hanya penanda lewat jatuh tempo (bukan lunas/gagal). Status `pending`/`overdue` di-refresh mengikuti tanggal lokal pembaca; reminder `confirmed` tidak diubah.
+
+| Method | Path | Request / Query | Response |
+| --- | --- | --- | --- |
+| GET | `/stores/{storeId}/fixed-expense-templates` | – | `200 { "data": [Template] }` |
+| POST | `/stores/{storeId}/fixed-expense-templates` | `{ "name", "estimatedAmount", "expenseCategoryId", "cycleStartDate", "frequency" }` | `201 Template` |
+| GET | `/stores/{storeId}/fixed-expense-templates/{templateId}` | – | `200 Template` |
+| PATCH | `/stores/{storeId}/fixed-expense-templates/{templateId}` | kombinasi `name`/`estimatedAmount`/`expenseCategoryId`/`cycleStartDate`/`frequency` | `200 Template` |
+| POST | `/stores/{storeId}/fixed-expense-templates/{templateId}/activate` | tanpa body | `200 Template` (`isActive: true`) |
+| POST | `/stores/{storeId}/fixed-expense-templates/{templateId}/deactivate` | tanpa body | `200 Template` (`isActive: false`) |
+| GET | `/stores/{storeId}/fixed-expense-reminders` | query opsional `status=pending|overdue|confirmed` | `200 { "data": [Reminder], "meta": { "total", "today", "timezone" } }` |
+| GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | – | `200 Reminder` |
+| POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | `{ "actualAmount", "transactionDate", "description", "accountId" }` | `200 Reminder` (`status: "confirmed"`) |
+
+### Konfirmasi pembayaran
+Request: `actualAmount` integer positif (boleh berbeda dari `snapshotEstimatedAmount`), `transactionDate` tanggal valid `YYYY-MM-DD`, `description` trim 1–2000 karakter, `accountId` UUID akun toko yang sama dan aktif. Tidak ada pemilihan akun default otomatis; `accountId` wajib dari body.
+
+Dalam **satu transaksi PostgreSQL** (setelah otorisasi, refresh reminder, dan lock reminder `FOR UPDATE`), konfirmasi:
+1. Menolak reminder yang sudah `confirmed` → `409 CONFLICT` (tidak ada transaksi/movement ganda). Unique constraint `(actual_transaction_id)` menjadi perlindungan database terakhir.
+2. Memvalidasi kategori snapshot masih ada, `expense`/`fixed`, dan aktif untuk toko (`409 CONFLICT` bila tidak valid) serta akun toko yang sama/aktif (`400 VALIDATION_ERROR` field `accountId` bila tidak ada/tidak aktif/toko lain).
+3. Membuat satu `financial_transactions` (`transaction_type = 'expense'`, `source_type = 'manual'`, `expense_type = 'fixed'`, nominal `actualAmount`, kategori snapshot, `description`, `created_by` pengguna, `occurred_at` = `transactionDate` pada timezone pengguna, `due_date` = due date reminder).
+4. Membuat satu `financial_cash_movements` `direction = 'outflow'` dengan nominal/akun/`occurred_at` yang sama sesuai fondasi FIN-01/FIN-02.
+5. Mengubah reminder menjadi `confirmed` dengan `actual_transaction_id` dan `confirmed_at`; snapshot (`snapshotName`, `snapshotEstimatedAmount`, `snapshotExpenseCategoryId`, `dueDate`) tidak diubah.
+
+Kegagalan salah satu insert atau update me-rollback seluruh transaksi sehingga reminder tetap `pending`/`overdue` dan tidak ada transaksi/movement parsial. Membuka/melihat reminder tidak pernah membuat transaksi. Error: `400 VALIDATION_ERROR` (input tidak valid, `accountId` tidak ditemukan/tidak aktif/toko lain, ID path bukan UUID) · `401 UNAUTHENTICATED` · `404 NOT_FOUND` (reminder/template/store tidak ada, non-member, lintas toko) · `409 CONFLICT` (sudah dikonfirmasi, kategori tidak lagi valid) · `500 INTERNAL_ERROR` (kegagalan database dengan rollback penuh). `403 FORBIDDEN` hanya berlaku untuk role anggota yang tidak berizin; FIN-03A mengizinkan `owner` dan `staff`.
+
+### Database (migration 0011)
+`0011_fixed_expense_templates_reminders.sql` menambahkan `users.timezone` (NOT NULL default `Asia/Jakarta`, validasi trigger terhadap `pg_timezone_names`), tabel `fixed_expense_templates` dan `fixed_expense_reminders`, composite FK tenant-scoping (`(expense_category_id, store_id)`, `(template_id, store_id)`, `(snapshot_expense_category_id, store_id)`, `(actual_transaction_id, store_id)`), unique `(template_id, due_date)` dan unique `actual_transaction_id`, constraint status/`actual_transaction_id`/`confirmed_at`, trigger kategori fixed yang berlaku, serta index query reminder per toko/status/due date. Migration historis tidak diubah.
+
+Test integrasi PostgreSQL nyata: `backend/tests/fin03a_fixed_expense.rs` (lifecycle/generation/catch-up/konkuren, timezone pengguna, validasi & otorisasi tenant, konfirmasi atomik + rollback + duplikat konkuren). Unit test recurrence: `backend/src/domain/fixed_expense.rs`.
 
 ---
 

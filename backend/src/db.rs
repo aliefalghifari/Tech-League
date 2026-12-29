@@ -45,7 +45,7 @@ pub const CATEGORY_CODES: [&str; 6] = [
 pub const MIN_CATEGORIES: i64 = 6;
 
 /// Kolom kritis yang diverifikasi agar skema parsial/versi salah tidak lolos.
-pub const REQUIRED_COLUMNS: [(&str, &str); 36] = [
+pub const REQUIRED_COLUMNS: [(&str, &str); 37] = [
     ("stores", "id"),
     ("stores", "category_id"),
     ("users", "store_id"),
@@ -54,6 +54,7 @@ pub const REQUIRED_COLUMNS: [(&str, &str); 36] = [
     ("users", "password_hash"),
     ("users", "platform_role"),
     ("users", "is_active"),
+    ("users", "timezone"),
     ("store_members", "id"),
     ("store_members", "user_id"),
     ("store_members", "store_id"),

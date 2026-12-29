@@ -8,6 +8,7 @@ pub mod config;
 pub mod db;
 pub mod domain;
 pub mod env;
+pub mod fixed_expenses;
 pub mod logging;
 pub mod orders;
 pub mod stores;
