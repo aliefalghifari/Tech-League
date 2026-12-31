@@ -1521,6 +1521,8 @@
 
 .salesPanel {
   min-height: 332px;
+  height: 332px;
+  align-self: start;
   display: flex;
   flex-direction: column;
   padding: 13px 14px 10px;
@@ -1740,6 +1742,557 @@
   color: var(--accent);
 }
 
+.fixedExpensesPanel {
+  min-width: 0;
+  min-height: 420px;
+  height: min(620px, 75vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 13px 14px 10px;
+}
+
+.fixedHeader {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fixedHeader h2 {
+  margin: 0;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.fixedHeader > div {
+  min-width: 140px;
+  flex: 1 1 auto;
+}
+
+.fixedHeader p {
+  max-width: 270px;
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.fixedEditTemplate {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #eaf1ff;
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+.fixedEmpty {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  text-align: center;
+}
+
+.fixedEmptyIcon {
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 10px;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-field);
+  color: var(--accent);
+}
+
+.fixedEmpty > strong {
+  font-size: 14px;
+}
+
+.fixedEmpty p {
+  max-width: 250px;
+  margin: 5px 0 11px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.fixedEmpty button,
+.fixedAddItem {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-dark);
+  padding: 0 11px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fixedPeriodList {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 15px;
+  overflow-y: auto;
+  padding: 0 2px 0 0;
+  scrollbar-width: thin;
+}
+
+.fixedPeriodCard {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.fixedPeriodPaid {
+  border-color: #b8ecd0;
+  background: #f2fbf6;
+}
+
+.fixedPeriodUnpaid {
+  border-color: #fecaca;
+  background: #fff8f7;
+}
+
+.fixedPeriodSummary {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  box-sizing: border-box;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 12px 15px 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fixedPeriodTop,
+.fixedPeriodTitle {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.fixedPeriodTop {
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fixedPeriodTitle {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fixedPeriodTitle > strong {
+  font-size: 13px;
+}
+
+.fixedPeriodStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.fixedStatusPaid {
+  background: #d1fae5;
+  color: #16794c;
+}
+
+.fixedStatusUnpaid {
+  background: #fee2e2;
+  color: #b42318;
+}
+
+.fixedPeriodProgress {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.fixedPeriodProgress > span {
+  color: #b42318;
+  font-weight: 700;
+}
+
+.fixedPeriodPaid .fixedPeriodProgress > span {
+  color: #16794c;
+}
+
+.fixedPeriodTop > svg {
+  flex: 0 0 auto;
+  color: #64748b;
+  transition: transform 150ms ease;
+}
+
+.fixedChevronOpen {
+  transform: rotate(180deg);
+}
+
+.fixedCycleLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 15px;
+  border-top: 1px solid #e8e3df;
+  color: #42618c;
+  font-size: 10px;
+}
+
+.fixedCycleLine svg {
+  color: #2563eb;
+}
+
+.fixedPeriodItems {
+  max-height: 390px;
+  display: grid;
+  gap: 10px;
+  overflow-y: auto;
+  padding: 2px 15px 15px;
+}
+
+.fixedItemCard {
+  min-width: 0;
+  min-height: 82px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid;
+  border-radius: 15px;
+  background: var(--bg-surface);
+}
+
+.fixedItemPaid {
+  border-color: #a7efc8;
+}
+
+.fixedItemUnpaid {
+  border-color: #fecaca;
+}
+
+.fixedItemContent {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.fixedItemHeading {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.fixedInspectIcon {
+  flex: 0 0 auto;
+  color: #8497b4;
+}
+
+.fixedAdjustedBadge {
+  width: fit-content;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: #fff1c7;
+  color: #8a5b00;
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.fixedItemAmount {
+  font-size: 11px;
+}
+
+.fixedAmountPaid {
+  color: #008a58;
+}
+
+.fixedAmountUnpaid {
+  color: #dc2626;
+}
+
+.fixedItemHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #8497b4;
+  font-size: 9px;
+  line-height: 1.3;
+}
+
+.fixedItemPaid .fixedItemHint svg {
+  color: #00a66c;
+}
+
+.fixedItemUnpaid .fixedItemHint svg {
+  color: #8497b4;
+}
+
+.fixedItemActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.fixedItemActions button {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 10px;
+  border: 1px solid #d6e0ec;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: #34445d;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fixedPaidBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #d1fae5;
+  color: #16794c;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.fixedItemActions .fixedPayButton {
+  min-height: 30px;
+  padding: 0 12px;
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+
+[data-theme="dark"] .fixedPeriodUnpaid {
+  border-color: #8f4750;
+  background: #30252c;
+}
+
+[data-theme="dark"] .fixedPeriodPaid {
+  border-color: #32664b;
+  background: #1d342e;
+}
+
+[data-theme="dark"] .fixedEditTemplate {
+  border-color: #354b6b;
+  background: #223858;
+  color: #aecbff;
+}
+
+[data-theme="dark"] .fixedStatusUnpaid {
+  background: #572f35;
+  color: #ffb4ad;
+}
+
+[data-theme="dark"] .fixedStatusPaid,
+[data-theme="dark"] .fixedPaidBadge {
+  background: #234a36;
+  color: #91e5ae;
+}
+
+[data-theme="dark"] .fixedItemPaid {
+  border-color: #32664b;
+}
+
+[data-theme="dark"] .fixedItemUnpaid {
+  border-color: #8f4750;
+}
+
+[data-theme="dark"] .fixedCycleLine {
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+[data-theme="dark"] .fixedAmountPaid {
+  color: #73d38b;
+}
+
+[data-theme="dark"] .fixedAmountUnpaid {
+  color: #ff9b91;
+}
+
+.fixedItemActions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.fixedDialog {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text);
+  box-shadow: 0 16px 48px #12233e35;
+}
+
+.fixedDialog::backdrop {
+  background: #12233e80;
+}
+
+.fixedDialog h2 {
+  margin: 0 36px 12px 0;
+  font-size: 18px;
+}
+
+.fixedDialog form {
+  display: grid;
+  gap: 10px;
+}
+
+.fixedDialog input {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-field);
+  color: var(--text);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 11px;
+}
+
+.fixedDateFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fixedDateFields label,
+.fixedFormLabel {
+  display: grid;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.fixedTemplateEditor {
+  max-height: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.fixedTemplateRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: 6px;
+}
+
+.fixedAddItem {
+  width: fit-content;
+  border: 1px solid var(--border);
+  background: var(--bg-field);
+  color: var(--text);
+}
+
+.fixedDialogNote {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.fixedDialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.dialogCancel {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-field);
+  color: var(--text);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fixedInfoList {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding-left: 18px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fixedWarningDetails {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 14px;
+}
+
+.fixedWarningDetails p {
+  min-height: 38px;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.fixedWarningDialog {
+  width: min(440px, calc(100vw - 32px));
+}
+
 .transactionInfoDialog {
   width: min(420px, calc(100vw - 32px));
   padding: 24px;
@@ -1859,8 +2412,27 @@
     align-self: flex-end;
   }
 
+  .fixedHeader {
+    flex-wrap: wrap;
+  }
+
+  .fixedItemCard {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .fixedItemActions {
+    margin-left: auto;
+  }
+
   .dashboardMetricGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 400px) {
+    .fixedHeader > div {
+      flex-basis: 100%;
+    }
   }
 
   .dashboardMetric {

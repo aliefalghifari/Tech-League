@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  ArrowLeft,
   ArrowRight,
   ChartNoAxesColumn,
   CircleAlert,
@@ -14,9 +13,6 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -26,13 +22,12 @@ import {
   comparisonData,
   dashboardTotals,
   inventoryItems,
-  latestTransactions,
   products,
-  profitMix,
   type InventoryGroup,
   type Period,
 } from "../data/mockBusinessData";
 import AssistantWidget from "../components/AssistantWidget";
+import FixedExpensesTracker from "../components/FixedExpensesTracker";
 import s from "./BusinessPages.module.css";
 
 const rupiah = (value: number) =>
@@ -81,11 +76,84 @@ function LoadingRows({ count = 4 }: { count?: number }) {
   );
 }
 
-export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
+const SalesPerformance = memo(function SalesPerformance() {
   const [period, setPeriod] = useState<Period>("bulanan");
-  const [showTransactionInfo, setShowTransactionInfo] = useState(false);
-  const transactionDialog = useRef<HTMLDialogElement>(null);
   const selectedData = comparisonData[period];
+
+  return (
+    <article className={`${s.panel} ${s.salesPanel}`}>
+      <header className={s.salesHeader}>
+        <div>
+          <h2>Performance Penjualan</h2>
+          <p>Bagaimana pemasukan dan pengeluaran bergerak?</p>
+        </div>
+        <div className={s.periodTabs} role="group" aria-label="Periode grafik">
+          {([
+            ["harian", "Harian"],
+            ["mingguan", "Mingguan"],
+            ["bulanan", "Bulanan"],
+            ["tahunan", "Tahunan"],
+            ["semua", "Semua"],
+          ] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>
+          ))}
+        </div>
+      </header>
+      <div className={s.chartLegend}>
+        <span><i className={s.incomeLegend} />Income</span>
+        <span><i className={s.outcomeLegend} />Outcome</span>
+      </div>
+      <div className={s.salesChart}>
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={selectedData} margin={{ top: 10, right: 8, bottom: 0, left: 0 }}>
+            <defs>
+              <linearGradient id="incomeFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--chart-income)" stopOpacity={0.22} />
+                <stop offset="100%" stopColor="var(--chart-income)" stopOpacity={0} />
+              </linearGradient>
+              <linearGradient id="outcomeFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--chart-outcome)" stopOpacity={0.16} />
+                <stop offset="100%" stopColor="var(--chart-outcome)" stopOpacity={0} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid stroke="var(--border)" vertical={false} />
+            <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
+            <YAxis
+              width={36}
+              ticks={[0, 4_000_000, 7_000_000, 11_000_000, 14_000_000]}
+              domain={[0, 14_000_000]}
+              tickLine={false}
+              axisLine={false}
+              tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+              tickFormatter={(value: number) => `${value === 0 ? 0 : value / 1_000_000} jt`}
+            />
+            <Tooltip
+              content={({ active, payload, label }) => active && payload?.length ? (
+                <div className={s.salesTooltip}>{rupiah(Number(payload[0].value))} - {label}</div>
+              ) : null}
+            />
+            <Area type="monotone" dataKey="income" name="Income" stroke="var(--chart-income)" strokeWidth={2.5} fill="url(#incomeFill)" dot={{ r: 3, fill: "var(--chart-income)", stroke: "white", strokeWidth: 1 }} activeDot={{ r: 4 }} />
+            <Area type="monotone" dataKey="outcome" name="Outcome" stroke="var(--chart-outcome)" strokeWidth={2.5} fill="url(#outcomeFill)" dot={{ r: 3, fill: "var(--chart-outcome)", stroke: "white", strokeWidth: 1 }} activeDot={{ r: 4 }} />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+      <footer className={s.expenseBreakdown}>
+        <span>Pengeluaran tetap <strong>{rupiah(dashboardTotals.fixedExpense)}</strong></span>
+        <span>Pengeluaran tidak tetap <strong>{rupiah(dashboardTotals.variableExpense)}</strong></span>
+      </footer>
+    </article>
+  );
+});
+
+export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
+  const [showTransactionInfo, setShowTransactionInfo] = useState(false);
+  const [totalAsset, setTotalAsset] = useState(dashboardTotals.netProfit);
+  const [outcome, setOutcome] = useState(dashboardTotals.fixedExpense + dashboardTotals.variableExpense);
+  const transactionDialog = useRef<HTMLDialogElement>(null);
+  const handleFixedBalancesChange = useCallback(({ totalAsset: nextAsset, outcome: nextOutcome }: { totalAsset: number; outcome: number }) => {
+    setTotalAsset(nextAsset);
+    setOutcome(nextOutcome);
+  }, []);
 
   useEffect(() => {
     const dialog = transactionDialog.current;
@@ -117,7 +185,7 @@ export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
             <button type="button" onClick={() => setShowTransactionInfo(true)}>+ Catat</button>
           </header>
           <div className={s.assetValueLine}>
-            <strong>{rupiah(dashboardTotals.netProfit)}</strong>
+            <strong>{rupiah(totalAsset)}</strong>
             <span><ArrowRight size={13} aria-hidden="true" /> +15,8%</span>
           </div>
           <p>Margin bersih {new Intl.NumberFormat("id-ID").format(dashboardTotals.profitMargin)}%</p>
@@ -126,7 +194,7 @@ export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
 
         <div className={s.dashboardMetricGrid}>
           <Metric label="Income" value={rupiah(dashboardTotals.income)} note="Bulan ini" icon={<Wallet size={15} aria-hidden="true" />} />
-          <Metric label="Outcome" value={rupiah(dashboardTotals.fixedExpense + dashboardTotals.variableExpense)} note="Tetap 3,2jt • Var 4,6jt" icon={<CreditCard size={15} aria-hidden="true" />} />
+          <Metric label="Outcome" value={rupiah(outcome)} note="Tetap & tidak tetap" icon={<CreditCard size={15} aria-hidden="true" />} />
           <Metric label="Laba" value={rupiah(dashboardTotals.netProfit)} note={`Margin ${new Intl.NumberFormat("id-ID").format(dashboardTotals.profitMargin)}%`} icon={<Wallet size={15} aria-hidden="true" />} />
           <Metric label="Arus keuangan" value={rupiah(dashboardTotals.cashFlow)} note="Positif" icon={<ChartNoAxesColumn size={15} aria-hidden="true" />} positive />
           <Metric label="Target Bulanan" value={`${dashboardTotals.monthlyTargetProgress}%`} note={`Target ${(dashboardTotals.monthlyTarget / 1_000_000).toLocaleString("id-ID")}jt`} icon={<CircleAlert size={15} aria-hidden="true" />} />
@@ -135,126 +203,8 @@ export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
       </section>
 
       <section className={s.dashboardGrid} aria-label="Grafik dan transaksi">
-        <article className={`${s.panel} ${s.salesPanel}`}>
-          <header className={s.salesHeader}>
-            <div>
-              <h2>Performance Penjualan</h2>
-              <p>Bagaimana pemasukan dan pengeluaran bergerak?</p>
-            </div>
-            <div className={s.periodTabs} role="group" aria-label="Periode grafik">
-              {([
-                ["harian", "Harian"],
-                ["mingguan", "Mingguan"],
-                ["bulanan", "Bulanan"],
-                ["tahunan", "Tahunan"],
-                ["semua", "Semua"],
-              ] as const).map(([value, label]) => (
-                <button key={value} type="button" aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>
-              ))}
-            </div>
-          </header>
-          <div className={s.chartLegend}>
-            <span><i className={s.incomeLegend} />Income</span>
-            <span><i className={s.outcomeLegend} />Outcome</span>
-          </div>
-          <div className={s.salesChart}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={selectedData} margin={{ top: 10, right: 8, bottom: 0, left: 0 }}>
-                <defs>
-                  <linearGradient id="incomeFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--chart-income)" stopOpacity={0.22} />
-                    <stop offset="100%" stopColor="var(--chart-income)" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="outcomeFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--chart-outcome)" stopOpacity={0.16} />
-                    <stop offset="100%" stopColor="var(--chart-outcome)" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="var(--border)" vertical={false} />
-                <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
-                <YAxis
-                  width={36}
-                  ticks={[0, 4_000_000, 7_000_000, 11_000_000, 14_000_000]}
-                  domain={[0, 14_000_000]}
-                  tickLine={false}
-                  axisLine={false}
-                  tick={{ fill: "var(--text-muted)", fontSize: 11 }}
-                  tickFormatter={(value: number) => `${value === 0 ? 0 : value / 1_000_000} jt`}
-                />
-                <Tooltip
-                  content={({ active, payload, label }) => active && payload?.length ? (
-                    <div className={s.salesTooltip}>{rupiah(Number(payload[0].value))} - {label}</div>
-                  ) : null}
-                />
-                <Area type="monotone" dataKey="income" name="Income" stroke="var(--chart-income)" strokeWidth={2.5} fill="url(#incomeFill)" dot={{ r: 3, fill: "var(--chart-income)", stroke: "white", strokeWidth: 1 }} activeDot={{ r: 4 }} />
-                <Area type="monotone" dataKey="outcome" name="Outcome" stroke="var(--chart-outcome)" strokeWidth={2.5} fill="url(#outcomeFill)" dot={{ r: 3, fill: "var(--chart-outcome)", stroke: "white", strokeWidth: 1 }} activeDot={{ r: 4 }} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-          <footer className={s.expenseBreakdown}>
-            <span>Pengeluaran tetap <strong>{rupiah(dashboardTotals.fixedExpense)}</strong></span>
-            <span>Pengeluaran tidak tetap <strong>{rupiah(dashboardTotals.variableExpense)}</strong></span>
-          </footer>
-        </article>
-
-        <div className={s.dashboardSide}>
-          <article className={`${s.panel} ${s.mixPanel}`}>
-            <header className={s.panelHeading}>
-              <div>
-                <h2>Komposisi keuangan</h2>
-                <p>Laba bersih dan rincian pengeluaran.</p>
-              </div>
-            </header>
-            <div className={s.donutWrap}>
-              <div className={s.donutChart}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={profitMix} dataKey="value" nameKey="name" innerRadius="62%" outerRadius="88%" paddingAngle={3} stroke="var(--bg-surface)" strokeWidth={2}>
-                      {profitMix.map((entry) => <Cell key={entry.name} fill={entry.color} />)}
-                    </Pie>
-                    <Tooltip formatter={(value) => rupiah(Number(value))} />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className={s.donutLabel}><strong>{rupiah(profitMix[0].value)}</strong><span>Laba bersih</span></div>
-              </div>
-              <ul className={s.legendList}>
-                {profitMix.map((entry) => (
-                  <li key={entry.name}>
-                    <span className={s.legendMark} style={{ backgroundColor: entry.color }} aria-hidden="true" />
-                    <span>{entry.name}</span>
-                    <strong>{rupiah(entry.value)}</strong>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </article>
-
-          <article className={`${s.panel} ${s.transactionsPanel}`} id="dashboard-transactions">
-            <header className={s.panelHeading}>
-              <div>
-                <h2>Transaksi terbaru</h2>
-                <p>Catatan transaksi contoh.</p>
-              </div>
-            </header>
-            <ul className={s.transactionList} id="dashboard-transactions-list">
-              {latestTransactions.map((transaction) => (
-                <li key={transaction.id}>
-                  <span className={`${s.transactionIcon} ${transaction.type === "masuk" ? s.incoming : s.outgoing}`} aria-hidden="true">
-                    {transaction.type === "masuk" ? <ArrowRight size={15} /> : <ArrowLeft size={15} />}
-                  </span>
-                  <span className={s.transactionDetails}>
-                    <strong>{transaction.description}</strong>
-                    <small>{transaction.id} · {transaction.date}</small>
-                  </span>
-                  <strong className={transaction.type === "masuk" ? s.positiveAmount : s.negativeAmount}>
-                    {transaction.type === "masuk" ? "+" : "-"}{rupiah(transaction.amount)}
-                  </strong>
-                </li>
-              ))}
-            </ul>
-            <a className={s.allTransactionsLink} href="#dashboard-transactions-list">Lihat Semua Transaksi <ArrowRight size={14} aria-hidden="true" /></a>
-          </article>
-        </div>
+        <SalesPerformance />
+        <FixedExpensesTracker onBalancesChange={handleFixedBalancesChange} />
       </section>
 
       <AssistantWidget />
