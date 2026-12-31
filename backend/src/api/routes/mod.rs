@@ -4,6 +4,7 @@ pub mod auth;
 pub mod cookie;
 pub mod cors;
 pub mod extract;
+pub mod financial_transactions;
 pub mod fixed_expenses;
 pub mod orders;
 pub mod stores;
@@ -69,5 +70,21 @@ pub fn api_v1_routes() -> Router<AppState> {
         .route(
             "/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm",
             post(fixed_expenses::confirm_reminder),
+        )
+        .route(
+            "/stores/{storeId}/financial-transactions",
+            get(financial_transactions::list).post(financial_transactions::create_manual),
+        )
+        .route(
+            "/stores/{storeId}/financial-transactions/{transactionId}",
+            get(financial_transactions::detail),
+        )
+        .route(
+            "/stores/{storeId}/financial-transactions/{transactionId}/void",
+            post(financial_transactions::void),
+        )
+        .route(
+            "/stores/{storeId}/orders/{orderId}/financial-correction",
+            post(financial_transactions::correct_order),
         )
 }

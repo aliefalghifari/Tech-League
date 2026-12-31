@@ -149,6 +149,21 @@ TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
 cargo test --offline --test fin03a_fixed_expense
 ```
 
+Integration test transaksi finansial & koreksi order (`tests/fin04_financial_transactions.rs`, FIN-04)
+memakai database test bermigrasi sampai `0012_financial_transaction_corrections.sql` dengan TLS + CA
+root (route Axum memakai `SqlxPool`). Test mencakup daftar/detail/filter/pagination transaksi,
+pencatatan manual income/expense variable dan penolakan input tanpa baris parsial, void/reversal
+(termasuk fixed expense FIN-03A, partial reversal, tanpa movement, duplikat konkuren, rollback
+terinjeksi), otorisasi owner/staff/non-member/lintas toko, serta koreksi harga order paid/unpaid,
+histori, cash adjustment, rollback, dan konkurensi `expectedUpdatedAt`:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
+cargo test --offline --test fin04_financial_transactions
+```
+
 Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
 database test bermigrasi yang sama dengan TLS + CA root. Test mencakup AuthN/platform AuthZ,
 rate limit `register`/`login`/`refresh` (termasuk tanpa efek samping DB), otorisasi toko
@@ -179,4 +194,4 @@ cargo clippy --all-targets --offline -- -D warnings
 Catatan: Clippy saat ini masih gagal pada 2 lint legacy `too_many_arguments`
 (`src/domain/qc/service.rs`, `src/domain/sales/service.rs`) yang berada di luar scope AXUM-05
 (ditambah 1 warning legacy `unused variable` di `tests/http_api.rs` saat seluruh target diperiksa);
-file FIN-03A lolos clippy dengan allow lint legacy tersebut.
+file FIN-03A dan FIN-04 lolos clippy dengan allow lint legacy tersebut.

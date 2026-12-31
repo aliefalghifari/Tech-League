@@ -35,6 +35,11 @@ const UPDATE_ORDER_ROLES: &[StoreRole] = &[StoreRole::Owner];
 // FIN-03A: seluruh operasi fixed expense (template dan reminder) boleh
 // dilakukan owner maupun staff sesuai keputusan produk.
 const FIN03_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+// FIN-04: baca/input manual boleh owner+staff; void/reversal dan koreksi order owner-only.
+const VIEW_FINANCIAL_TRANSACTIONS_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+const RECORD_MANUAL_FINANCIAL_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+const VOID_FINANCIAL_TRANSACTION_ROLES: &[StoreRole] = &[StoreRole::Owner];
+const CORRECT_ORDER_FINANCIALS_ROLES: &[StoreRole] = &[StoreRole::Owner];
 
 /// Operasi toko yang membutuhkan pemeriksaan role toko.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +64,14 @@ pub enum StoreAction {
     ViewFixedExpenseReminders,
     /// Mengonfirmasi pembayaran reminder pengeluaran tetap: `owner` dan `staff`.
     ConfirmFixedExpenseReminder,
+    /// Melihat daftar/detail transaksi finansial: `owner` dan `staff`.
+    ViewFinancialTransactions,
+    /// Mencatat income manual atau expense variable: `owner` dan `staff`.
+    RecordManualFinancialTransaction,
+    /// Void transaksi dan reversal cash movement: hanya `owner`.
+    VoidFinancialTransaction,
+    /// Koreksi harga order beserta income pengganti: hanya `owner`.
+    CorrectOrderFinancials,
 }
 
 /// Daftar role yang diizinkan untuk sebuah operasi toko.
@@ -74,6 +87,10 @@ pub fn allowed_roles(action: StoreAction) -> &'static [StoreRole] {
         | StoreAction::ManageFixedExpenseTemplates
         | StoreAction::ViewFixedExpenseReminders
         | StoreAction::ConfirmFixedExpenseReminder => FIN03_ROLES,
+        StoreAction::ViewFinancialTransactions => VIEW_FINANCIAL_TRANSACTIONS_ROLES,
+        StoreAction::RecordManualFinancialTransaction => RECORD_MANUAL_FINANCIAL_ROLES,
+        StoreAction::VoidFinancialTransaction => VOID_FINANCIAL_TRANSACTION_ROLES,
+        StoreAction::CorrectOrderFinancials => CORRECT_ORDER_FINANCIALS_ROLES,
     }
 }
 
@@ -463,6 +480,20 @@ mod tests {
             assert!(role_allows(StoreRole::Staff, action));
         }
         for action in [
+            StoreAction::ViewFinancialTransactions,
+            StoreAction::RecordManualFinancialTransaction,
+        ] {
+            assert!(role_allows(StoreRole::Owner, action));
+            assert!(role_allows(StoreRole::Staff, action));
+        }
+        for action in [
+            StoreAction::VoidFinancialTransaction,
+            StoreAction::CorrectOrderFinancials,
+        ] {
+            assert!(role_allows(StoreRole::Owner, action));
+            assert!(!role_allows(StoreRole::Staff, action));
+        }
+        for action in [
             StoreAction::ViewStore,
             StoreAction::ManageStore,
             StoreAction::ListOrders,
@@ -473,6 +504,10 @@ mod tests {
             StoreAction::ManageFixedExpenseTemplates,
             StoreAction::ViewFixedExpenseReminders,
             StoreAction::ConfirmFixedExpenseReminder,
+            StoreAction::ViewFinancialTransactions,
+            StoreAction::RecordManualFinancialTransaction,
+            StoreAction::VoidFinancialTransaction,
+            StoreAction::CorrectOrderFinancials,
         ] {
             for role in [StoreRole::Owner, StoreRole::Staff] {
                 assert_eq!(

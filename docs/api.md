@@ -104,6 +104,11 @@ Response list:
 | GET | `/stores/{storeId}/fixed-expense-reminders` | anggota toko | Generate on-demand + daftar reminder (FIN-03A) |
 | GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | anggota toko | Detail reminder (FIN-03A) |
 | POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | anggota toko | Konfirmasi pembayaran + buat expense/cash outflow atomik (FIN-03A) |
+| GET | `/stores/{storeId}/financial-transactions` | anggota toko | Daftar transaksi finansial dengan filter + pagination (FIN-04) |
+| POST | `/stores/{storeId}/financial-transactions` | anggota toko | Catat manual income atau expense variable + cash movement atomik (FIN-04) |
+| GET | `/stores/{storeId}/financial-transactions/{transactionId}` | anggota toko | Detail transaksi + seluruh cash movement/reversal (FIN-04) |
+| POST | `/stores/{storeId}/financial-transactions/{transactionId}/void` | owner toko | Void transaksi + reversal movement yang belum dibalik (FIN-04) |
+| POST | `/stores/{storeId}/orders/{orderId}/financial-correction` | owner toko | Koreksi harga/total order + income pengganti atomik (FIN-04) |
 
 ---
 
@@ -347,7 +352,7 @@ Request: subset `{ "status"?, "paymentStatus"?, "notes"? }`. Field asing ditolak
     - order sudah `paid` sebelum completion atau menjadi `paid` pada PATCH completion yang sama → income transaction + cash movement dibuat bersama saat completion;
     - completion saat order masih `unpaid` → hanya income transaction;
     - order yang sudah `completed` lalu `unpaid` → `paid` → hanya cash movement (tanpa income transaction kedua).
-  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut. Pada route Axum, non-member sudah ditolak `404 NOT_FOUND` oleh authorization layer sebelum domain dipanggil, staff ditolak `403 FORBIDDEN`, dan akun nonaktif `401 UNAUTHENTICATED`; seluruh PATCH rollback. Kategori income default atau akun default yang tidak ada/tidak aktif/tidak unik → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` per order dan maksimal satu cash movement inflow per order; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`.
+  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut. Pada route Axum, non-member sudah ditolak `404 NOT_FOUND` oleh authorization layer sebelum domain dipanggil, staff ditolak `403 FORBIDDEN`, dan akun nonaktif `401 UNAUTHENTICATED`; seluruh PATCH rollback. Kategori income default atau akun default yang tidak ada/tidak aktif/tidak unik → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` berstatus `posted` per order (sejak migration `0012`; baris historis berstatus `void` tetap tersimpan) dan maksimal satu cash movement inflow untuk key `order:<orderId>:completion:inflow`; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`. Koreksi harga lewat FIN-04 memakai baris void + income pengganti dengan key inflow berbeda sehingga tetap maksimal satu income posted per order.
   - Refund (`paid` → `refunded`) belum memiliki accounting reversal: perilaku transisi pembayaran tidak berubah dan baris finansial yang sudah tercatat tidak diubah/dihapus (keputusan refund accounting masih terbuka).
 - `notes` boleh diubah kapan saja.
 `200`: `Order`. Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `403 FORBIDDEN` (staff) · `404 NOT_FOUND` (bukan anggota, toko/pesanan tidak ada, pesanan toko lain) · `409 INVALID_TRANSITION` · `409 INSUFFICIENT_STOCK` · `409 CONFLICT`.
@@ -552,10 +557,10 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 Fondasi otorisasi toko membaca keanggotaan dari tabel `store_members` (SQLx, query parameterized) berdasarkan `(user_id, store_id)` dan role toko (`owner`/`staff`). Pemeriksaan dilakukan di backend pada setiap request: `AuthenticatedUser` memvalidasi JWT dan akun platform terlebih dahulu, lalu authorization layer memeriksa keanggotaan/role toko. Tidak ada pembacaan `users.role`/`users.store_id` legacy untuk keputusan ini. `platformRole = "admin"` **tidak** otomatis menjadi `owner`/`staff` toko mana pun; admin tetap harus punya baris `store_members` yang sah.
 
 Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A):
-- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), serta seluruh operasi pesanan (list, create, detail, update) dan seluruh operasi pengeluaran tetap FIN-03A.
-- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap).
+- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), seluruh operasi pesanan (list, create, detail, update), seluruh operasi pengeluaran tetap FIN-03A, serta void transaksi dan koreksi order FIN-04.
+- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap). Untuk FIN-04, `staff` boleh membaca daftar/detail transaksi dan mencatat manual income/expense variable, tetapi tidak boleh void/reversal atau mengoreksi order.
 - `POST /stores`: tidak membutuhkan role toko yang sudah ada; setiap user aktif terautentikasi dapat membuat toko baru dan otomatis menjadi `owner` toko tersebut.
-- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`.
+- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`; `ViewFinancialTransactions`/`RecordManualFinancialTransaction` = `owner`+`staff`; `VoidFinancialTransaction`/`CorrectOrderFinancials` = `owner`.
 - Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH` toko atau create/update pesanan) → `403 FORBIDDEN`.
 - `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi. Pembuatan toko lewat `POST /stores` selalu membuat role `owner` untuk pemanggil; role tidak dapat dikirim di body.
 
@@ -575,6 +580,10 @@ Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A):
 | GET | `/stores/{storeId}/fixed-expense-reminders` | JWT + anggota toko (`owner`/`staff`) | Daftar reminder + generation on-demand (FIN-03A) |
 | GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | JWT + anggota toko (`owner`/`staff`) | Detail reminder (FIN-03A) |
 | POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | JWT + anggota toko (`owner`/`staff`) | Konfirmasi pembayaran reminder (FIN-03A) |
+| GET/POST | `/stores/{storeId}/financial-transactions` | JWT + anggota toko (`owner`/`staff`) | Daftar/catat manual transaksi finansial (FIN-04) |
+| GET | `/stores/{storeId}/financial-transactions/{transactionId}` | JWT + anggota toko (`owner`/`staff`) | Detail transaksi + cash movement (FIN-04) |
+| POST | `/stores/{storeId}/financial-transactions/{transactionId}/void` | JWT + `owner` toko | Void transaksi + reversal (FIN-04) |
+| POST | `/stores/{storeId}/orders/{orderId}/financial-correction` | JWT + `owner` toko | Koreksi harga/total order + replacement income (FIN-04) |
 
 ### `POST /stores` (JWT user aktif; AXUM-10)
 Request: `{ "name": "...", "categoryId": 1 }` — `name` trim 1–120 karakter; `categoryId` harus ID kategori toko yang ada di `store_categories` (`400 VALIDATION_ERROR` jika nama kosong/terlalu panjang atau kategori tidak ada). Field asing (`role`, `storeId`, dll.) ditolak `400 VALIDATION_ERROR`.
@@ -672,6 +681,118 @@ Kegagalan salah satu insert atau update me-rollback seluruh transaksi sehingga r
 `0011_fixed_expense_templates_reminders.sql` menambahkan `users.timezone` (NOT NULL default `Asia/Jakarta`, validasi trigger terhadap `pg_timezone_names`), tabel `fixed_expense_templates` dan `fixed_expense_reminders`, composite FK tenant-scoping (`(expense_category_id, store_id)`, `(template_id, store_id)`, `(snapshot_expense_category_id, store_id)`, `(actual_transaction_id, store_id)`), unique `(template_id, due_date)` dan unique `actual_transaction_id`, constraint status/`actual_transaction_id`/`confirmed_at`, trigger kategori fixed yang berlaku, serta index query reminder per toko/status/due date. Migration historis tidak diubah.
 
 Test integrasi PostgreSQL nyata: `backend/tests/fin03a_fixed_expense.rs` (lifecycle/generation/catch-up/konkuren, timezone pengguna, validasi & otorisasi tenant, konfirmasi atomik + rollback + duplikat konkuren). Unit test recurrence: `backend/src/domain/fixed_expense.rs`.
+
+---
+
+## Transaksi Finansial & Koreksi Order (FIN-04 — PostgreSQL)
+
+Status: **aktif** di router Axum. Semua route berada di bawah `/api/v1/stores/{storeId}`, memakai JWT `AuthenticatedUser` + `store_members`, dan menjalankan verifikasi otorisasi di dalam transaksi PostgreSQL yang sama dengan query/mutasi (`authorize_locked`: `users FOR SHARE` → `store_members FOR UPDATE` → resource). `storeId`, `transactionId`, dan `orderId` hanya diambil dari path; ID bukan UUID → `400 VALIDATION_ERROR`. Body memakai `deny_unknown_fields` (`storeId`/role/field asing ditolak `400`). Non-member, toko/resource tidak ada, atau resource milik toko lain → `404 NOT_FOUND`; anggota dengan role tidak berizin → `403 FORBIDDEN`; akun nonaktif/token invalid → `401 UNAUTHENTICATED`.
+
+| Method | Path | Request / Query | Response |
+| --- | --- | --- | --- |
+| GET | `/stores/{storeId}/financial-transactions` | query opsional `transactionType` (`income`/`expense`), `expenseType` (`fixed`/`variable`), `status` (`posted`/`void`), `from=YYYY-MM-DD`, `to=YYYY-MM-DD`, `page`, `limit` | `200 { "data": [Transaction], "meta": { "page", "limit", "total" } }` |
+| GET | `/stores/{storeId}/financial-transactions/{transactionId}` | – | `200 { "transaction": Transaction, "cashMovements": [CashMovement] }` |
+| POST | `/stores/{storeId}/financial-transactions` | `{ "transactionType", "expenseType"?, "categoryId", "amount", "description", "occurredAt", "accountId" }` | `201 { "transaction": Transaction, "cashMovement": CashMovement }` |
+| POST | `/stores/{storeId}/financial-transactions/{transactionId}/void` | `{ "reason" }` | `200 { "transaction": Transaction, "reversalMovements": [CashMovement] }` |
+| POST | `/stores/{storeId}/orders/{orderId}/financial-correction` | `{ "reason", "expectedUpdatedAt", "items": [{ "orderItemId", "unitPrice" }], "cashAdjustment"? }` | `200 { "order": Order, "voidedTransaction": Transaction, "replacementTransaction": Transaction, "reversalMovements": [CashMovement], "correctionMovements": [CashMovement] }` |
+
+### Bentuk data
+
+`Transaction`:
+```json
+{
+  "id": "uuid", "storeId": "uuid", "categoryId": "uuid", "createdBy": "uuid",
+  "transactionType": "income", "sourceType": "manual", "expenseType": null,
+  "orderId": null, "amount": 150000, "description": "Penjualan manual",
+  "occurredAt": "2026-12-30T17:30:00Z", "dueDate": null,
+  "status": "posted", "voidedAt": null, "voidedBy": null, "voidReason": null,
+  "createdAt": "2026-12-30T17:31:00Z", "updatedAt": "2026-12-30T17:31:00Z"
+}
+```
+`sourceType` = `manual` | `order_completion`; `status` = `posted` | `void`; `expenseType` = `fixed` | `variable` | `null` (income selalu `null`). Metadata `voidedAt`/`voidedBy`/`voidReason` bernilai `null` saat `posted` dan terisi setelah void.
+
+`CashMovement`:
+```json
+{
+  "id": "uuid", "storeId": "uuid", "transactionId": "uuid", "accountId": "uuid",
+  "createdBy": "uuid", "direction": "inflow", "amount": 150000,
+  "occurredAt": "2026-12-30T17:30:00Z", "reversalOfId": null,
+  "createdAt": "2026-12-30T17:31:00Z"
+}
+```
+`direction` = `inflow` | `outflow`; `reversalOfId` menunjuk movement asal untuk baris reversal.
+
+### Daftar dan detail transaksi (owner + staff)
+
+- List dibatasi `store_id` path, diurutkan `occurred_at DESC` lalu `id DESC` sebagai tie-breaker stabil. `from`/`to` adalah tanggal inklusif berdasarkan kalender `users.timezone` pengguna terautentikasi (tanpa mengubah session timezone koneksi); `from > to` atau tanggal tidak valid → `400 VALIDATION_ERROR`. `page` default `1` (1–100000), `limit` default `20` (1–100); filter di luar enum → `400 VALIDATION_ERROR`. Filter kategori tidak tersedia pada FIN-04.
+- Detail mengembalikan transaksi beserta **seluruh** cash movement transaksi tersebut (movement asal dan reversal) agar jejak koreksi terlihat.
+
+### Pencatatan manual income / expense variable (owner + staff)
+
+- `transactionType = "income"`: `expenseType` tidak boleh dikirim (atau harus tidak ada), kategori harus `income` tanpa `expense_type` aktif milik toko, dan server membuat cash movement `inflow`.
+- `transactionType = "expense"`: `expenseType` wajib `"variable"`; `"fixed"` ditolak `400 VALIDATION_ERROR` (fixed expense tetap melalui konfirmasi reminder FIN-03A); kategori harus `expense`/`variable` aktif milik toko dan server membuat cash movement `outflow`.
+- `amount` integer > 0; `description` trim 1–2000 karakter; `occurredAt` timestamp ISO-8601 valid dengan tanggal, waktu, dan zona (`Z` atau offset); `categoryId` dan `accountId` UUID. `accountId` wajib eksplisit (tidak ada pemilihan akun default otomatis) dan akun harus aktif serta milik toko yang sama; kategori juga harus aktif dan milik toko yang sama. Pelanggaran → `400 VALIDATION_ERROR` dengan field terkait.
+- Dalam satu transaksi PostgreSQL, server membuat `financial_transactions` (`source_type = 'manual'`, `order_id = NULL`, `status = 'posted'`) lalu `financial_cash_movements` pada akun tersebut dengan nominal dan `occurred_at` sama. Kegagalan salah satu insert me-rollback keduanya (tidak ada baris parsial).
+
+### Void transaksi dan reversal (owner saja)
+
+- Body: `{ "reason": "Salah nominal" }`; `reason` wajib, trim 1–1000 karakter. Staff → `403 FORBIDDEN`.
+- Dalam satu transaksi PostgreSQL, service mengunci transaksi target `FOR UPDATE` dengan filter `id` + `store_id`, menolak transaksi tidak ada/lintas toko dengan `404`, dan menolak transaksi berstatus `void` dengan `409 CONFLICT`.
+- Untuk setiap cash movement asal (`reversal_of_id IS NULL`) yang **belum** memiliki reversal, dibuat satu reversal baru: `transaction_id`, `account_id`, dan `amount` sama; `direction` berlawanan (`inflow` → `outflow`, `outflow` → `inflow`); `reversal_of_id` menunjuk movement asal; `occurred_at = now()` waktu koreksi; `created_by` pengguna yang meminta void. Movement asal tidak diubah/dihapus.
+- Jika sebagian movement sudah direversal sebelumnya, hanya movement asal yang belum dibalik yang dibuatkan reversal; jika transaksi tidak memiliki cash movement, transaksi tetap dapat di-void tanpa membuat movement buatan. Unique partial index reversal tetap mencegah reversal ganda.
+- Setelah reversal, transaksi diubah menjadi `status = 'void'` dengan `voided_at = now()`, `voided_by`, dan `void_reason`. Respons hanya memuat `reversalMovements` yang dibuat oleh request ini; detail transaksi menampilkan seluruh movement asal + reversal.
+- `source_type = 'order_completion'` tidak boleh di-void lewat endpoint generik → `409 CONFLICT`; gunakan endpoint koreksi order agar order dan ledger berubah atomik. Endpoint void tidak membuat transaksi pengganti otomatis (pengguna mencatat replacement lewat alur yang sesuai).
+- Transaksi fixed expense FIN-03A dapat di-void; reminder tetap berstatus `confirmed` dengan `actualTransactionId` transaksi asal, dan template/reminder/snapshot tidak diubah.
+- Request void bersamaan diserialkan oleh lock transaksi: satu berhasil (`200`), berikutnya melihat status `void` dan mendapat `409 CONFLICT` tanpa reversal ganda. Kegagalan insert reversal atau update transaksi me-rollback seluruh perubahan (`500 INTERNAL_ERROR`, detail internal tidak bocor).
+
+### Koreksi harga order (owner saja)
+
+Request:
+```json
+{
+  "reason": "Harga salah input",
+  "expectedUpdatedAt": "2026-12-30T10:00:00.123456Z",
+  "items": [{ "orderItemId": "uuid", "unitPrice": 14000 }],
+  "cashAdjustment": {
+    "amount": 6000,
+    "accountId": "uuid",
+    "occurredAt": "2026-12-30T11:00:00Z"
+  }
+}
+```
+- `reason` trim 1–1000 karakter; `items` 1–100 item unik, `unitPrice` integer ≥ 0; minimal satu harga item harus berubah; total order setelah koreksi wajib > 0. `orderItemId` harus item milik order tersebut.
+- `expectedUpdatedAt` wajib timestamp ISO-8601 valid (ambil persis dari `updatedAt` order pada `GET/PATCH`; order response menyertakan presisi mikrodetik). Nilai harus sama dengan `orders.updated_at` saat order dikunci `FOR UPDATE`; request stale/duplikat/konkuren kalah → `409 CONFLICT` tanpa perubahan parsial.
+- Hanya order `completed` yang memiliki tepat satu income `order_completion` berstatus `posted` dengan nominal sama dengan `orders.total_amount` yang dapat dikoreksi. Order belum `completed`, `payment_status = 'refunded'`, income tidak sesuai, atau keadaan ledger lain yang tidak konsisten → `409 CONFLICT`.
+- Hanya `unit_price` item yang diubah; `product_id`, `quantity`, status order, status pembayaran, dan stok tidak berubah. `orders.total_amount` dihitung ulang dari seluruh item tersimpan. `updatedAt` order berubah karena update.
+- `cashAdjustment`:
+  - order `unpaid`: tidak boleh dikirim (→ `400 VALIDATION_ERROR`); income pengganti tidak membuat cash movement.
+  - order `paid` dengan total berubah: wajib dikirim; `amount` harus sama dengan selisih absolut total, `accountId` akun aktif milik toko, `occurredAt` timestamp valid. Server menentukan `adjustment_type` dari arah selisih: `refund` saat total turun, `additional_receipt` saat total naik. Nominal/akun/waktu aktual/aktor dicatat di `order_financial_cash_adjustments`.
+  - order `paid` dengan total tidak berubah: `cashAdjustment` tidak boleh dikirim; tidak ada baris adjustment.
+- Dalam **satu transaksi PostgreSQL**:
+  1. kunci order `FOR UPDATE`, validasi status/payment/`expectedUpdatedAt`, lalu kunci income `order_completion` posted terkait dan item-item order;
+  2. update `unit_price` item yang berubah, hitung ulang total, update `orders.total_amount`;
+  3. simpan histori `order_financial_corrections` (order, total lama/baru, alasan, aktor, waktu, transaksi lama/pengganti) dan `order_financial_correction_items` (harga lama/baru per item yang berubah);
+  4. void income lama: buat reversal untuk cash movement asal yang belum dibalik (bila order `paid`) dan set income lama `status = 'void'` dengan metadata void; income lama tetap tersimpan;
+  5. buat income pengganti `source_type = 'order_completion'` berstatus `posted` dengan nominal total baru dan `order_id` sama; bila `paid`, buat cash inflow pengganti sebesar total baru pada akun cash movement asal dengan key idempotency unik yang membedakan dari income lama; bila `unpaid`, tidak ada cash movement pengganti;
+  6. simpan `order_financial_cash_adjustments` bila order `paid` dan total berubah.
+- Representasi cash adjustment adalah audit atas perpindahan dana aktual; tidak membuat transaksi expense/refund terpisah dan tidak menggandakan kas: reversal mengeluarkan inflow lama, inflow pengganti mencatat total baru, sehingga kas bersih = total baru. Kegagalan salah satu langkah (item/total/histori/void/reversal/replacement/adjustment) me-rollback semuanya termasuk perubahan order.
+- Respons memuat `order` terbaru, `voidedTransaction`, `replacementTransaction`, `reversalMovements` (reversal cash movement lama; kosong untuk order unpaid), dan `correctionMovements` (inflow pengganti; kosong untuk order unpaid). Income pengganti dapat dikoreksi lagi lewat request baru dengan `expectedUpdatedAt` terbaru.
+
+### Error FIN-04
+- `400 VALIDATION_ERROR`: UUID path, body/field asing, enum, nominal/harga, alasan, deskripsi, tanggal/timestamp, filter, pagination, item duplikat/tidak ditemukan/tidak berubah, kategori/akun tidak valid atau tidak aktif, cash adjustment tidak lengkap/tidak sesuai.
+- `401 UNAUTHENTICATED`: token tidak ada/invalid/kedaluwarsa atau akun nonaktif.
+- `403 FORBIDDEN`: staff mencoba void/reversal atau koreksi order.
+- `404 NOT_FOUND`: toko/transaksi/order tidak ada, bukan anggota, atau milik toko lain.
+- `409 CONFLICT`: transaksi sudah void, void generik `order_completion`, order belum completed/refunded, `expectedUpdatedAt` stale, atau keadaan ledger tidak mengizinkan koreksi konsisten.
+- `500 INTERNAL_ERROR`: kegagalan database; seluruh perubahan request di-rollback tanpa detail internal.
+
+### Database (migration 0012)
+`0012_financial_transaction_corrections.sql` (migration historis tidak diubah):
+- mengganti `financial_transactions_order_completion_order_key` dengan unique partial index `financial_transactions_order_completion_posted_order_key` pada `(order_id)` `WHERE source_type = 'order_completion' AND status = 'posted'`, sehingga baris income lama berstatus `void` tetap tersimpan dan maksimal satu income posted per order;
+- menambah unique `order_items (id, order_id)` untuk rujukan histori item tenant-scoped;
+- membuat `order_financial_corrections`, `order_financial_correction_items`, dan `order_financial_cash_adjustments` dengan composite FK tenant-scoped (`orders`, `financial_transactions`, `financial_accounts`, `store_members`), check nominal/status/alasan, unique relasi koreksi, dan index query.
+
+Test integrasi PostgreSQL nyata melalui router Axum: `backend/tests/fin04_financial_transactions.rs` (daftar/detail/filter/pagination/timezone/otorisasi, manual income & expense variable beserta penolakan tanpa row parsial, void/reversal manual/fixed/partial/tanpa movement/duplikat konkuren/rollback terinjeksi, koreksi order paid naik/turun/total sama/unpaid/refunded + histori/adjustment/rollback/konkuren).
 
 ---
 

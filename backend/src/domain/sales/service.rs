@@ -79,9 +79,9 @@ fn fetch_order<C: GenericClient>(
         .query_opt(
             "SELECT o.id::text AS id, o.order_number, o.customer_name, o.customer_phone,
                     o.customer_address, o.status, o.payment_status, o.total_amount, o.notes,
-                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
-                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at
+                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS paid_at,
+                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at
              FROM orders o
              WHERE o.id = $1::text::uuid AND o.store_id = $2::text::uuid",
             &[&order_id, &store_id],
@@ -149,9 +149,9 @@ pub fn list_orders<C: GenericClient>(
         .query(
             "SELECT o.id::text AS id, o.order_number, o.customer_name, o.customer_phone,
                     o.customer_address, o.status, o.payment_status, o.total_amount, o.notes,
-                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
-                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at,
+                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS paid_at,
+                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at,
                     (SELECT coalesce(sum(oi.quantity), 0)::bigint
                      FROM order_items oi WHERE oi.order_id = o.id) AS item_count
              FROM orders o
