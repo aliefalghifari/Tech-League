@@ -5,6 +5,7 @@ pub mod cookie;
 pub mod cors;
 pub mod extract;
 pub mod financial_accounts;
+pub mod financial_categories;
 pub mod financial_transactions;
 pub mod fixed_expenses;
 pub mod orders;
@@ -12,7 +13,7 @@ pub mod stores;
 pub mod users;
 
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 
 use crate::api::AppState;
 
@@ -75,6 +76,22 @@ pub fn api_v1_routes() -> Router<AppState> {
         .route(
             "/stores/{storeId}/financial-accounts",
             get(financial_accounts::list).post(financial_accounts::create),
+        )
+        .route(
+            "/stores/{storeId}/financial-categories",
+            get(financial_categories::list).post(financial_categories::create),
+        )
+        .route(
+            "/stores/{storeId}/financial-categories/{categoryId}",
+            patch(financial_categories::rename),
+        )
+        .route(
+            "/stores/{storeId}/financial-categories/{categoryId}/activate",
+            post(financial_categories::activate),
+        )
+        .route(
+            "/stores/{storeId}/financial-categories/{categoryId}/deactivate",
+            post(financial_categories::deactivate),
         )
         .route(
             "/stores/{storeId}/financial-transactions",

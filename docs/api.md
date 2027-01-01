@@ -106,6 +106,11 @@ Response list:
 | POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | anggota toko | Konfirmasi pembayaran + buat expense/cash outflow atomik (FIN-03A) |
 | GET | `/stores/{storeId}/financial-accounts` | anggota toko | Daftar akun finansial toko + filter `isActive` (FIN-05) |
 | POST | `/stores/{storeId}/financial-accounts` | owner toko | Buat akun finansial toko (`cash`/`bank`/`ewallet`) (FIN-05) |
+| GET | `/stores/{storeId}/financial-categories` | anggota toko | Daftar kategori finansial toko + filter `transactionType`/`expenseType`/`isActive` (FIN-07) |
+| POST | `/stores/{storeId}/financial-categories` | owner toko | Buat kategori finansial income/expense fixed/expense variable (FIN-07) |
+| PATCH | `/stores/{storeId}/financial-categories/{categoryId}` | owner toko | Ubah nama kategori finansial tanpa mengubah klasifikasi (FIN-07) |
+| POST | `/stores/{storeId}/financial-categories/{categoryId}/activate` | owner toko | Aktifkan kembali kategori non-sistem (FIN-07) |
+| POST | `/stores/{storeId}/financial-categories/{categoryId}/deactivate` | owner toko | Nonaktifkan kategori non-sistem tanpa menghapus row (FIN-07) |
 | GET | `/stores/{storeId}/financial-transactions` | anggota toko | Daftar transaksi finansial dengan filter + pagination (FIN-04) |
 | POST | `/stores/{storeId}/financial-transactions` | anggota toko | Catat manual income atau expense variable + cash movement atomik (FIN-04) |
 | GET | `/stores/{storeId}/financial-transactions/{transactionId}` | anggota toko | Detail transaksi + seluruh cash movement/reversal (FIN-04) |
@@ -383,7 +388,7 @@ FIN-06 menambahkan pilihan akun pembayaran pada order melalui migration `0013_or
 
 ## Catatan FIN-02 — Pencatatan Pendapatan Order
 
-Implementasi backend mengikuti aturan di atas tanpa endpoint baru di luar route order/store. Konfigurasi default finansial per toko berasal dari migration `0009_financial_order_income_defaults.sql`: kolom `is_default` + unique partial index per toko/tipe (kategori) dan per toko (akun), backfill kategori sistem `Penjualan` (income) dan akun `Kas` (cash) untuk toko yang sudah ada, serta `financial_cash_movements.idempotency_key` unik untuk inflow order (`order:<orderId>:completion:inflow`). Toko baru yang dibuat lewat runtime Axum harus melalui `POST /api/v1/stores`; handler memanggil `domain::finance::provision_store_defaults` di dalam transaksi yang sama dengan pembuatan toko dan membership `owner`, sehingga toko baru langsung memiliki kategori `Penjualan` dan akun `Kas` default. Registrasi publik (`POST /api/v1/auth/register`) tidak membuat toko/default secara implisit. Toko yang dibuat lewat jalur legacy di luar `POST /api/v1/stores` tidak otomatis mendapat default dan completion akan ditolak `409 CONFLICT` sampai default diprovisi.
+Implementasi backend mengikuti aturan di atas tanpa endpoint baru di luar route order/store. Konfigurasi default finansial per toko berasal dari migration `0009_financial_order_income_defaults.sql`: kolom `is_default` + unique partial index per toko/tipe (kategori) dan per toko (akun), backfill kategori sistem `Penjualan` (income) dan akun `Kas` (cash) untuk toko yang sudah ada, serta `financial_cash_movements.idempotency_key` unik untuk inflow order (`order:<orderId>:completion:inflow`). Sejak FIN-08, migration `0014_default_fixed_expense_category_other.sql` menambahkan kategori sistem fixed expense `Other` (`expense`/`fixed`, system/active/non-default) untuk setiap toko existing beserta unique partial index anti-duplikasi sistem `Other` per toko. Toko baru yang dibuat lewat runtime Axum harus melalui `POST /api/v1/stores`; handler memanggil `domain::finance::provision_store_defaults` di dalam transaksi yang sama dengan pembuatan toko dan membership `owner`, sehingga toko baru langsung memiliki kategori `Penjualan`, kategori `Other`, dan akun `Kas` default. Registrasi publik (`POST /api/v1/auth/register`) tidak membuat toko/default secara implisit. Toko yang dibuat lewat jalur legacy di luar `POST /api/v1/stores` tidak otomatis mendapat default dan completion akan ditolak `409 CONFLICT` sampai default diprovisi.
 
 ---
 
@@ -575,11 +580,11 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 
 Fondasi otorisasi toko membaca keanggotaan dari tabel `store_members` (SQLx, query parameterized) berdasarkan `(user_id, store_id)` dan role toko (`owner`/`staff`). Pemeriksaan dilakukan di backend pada setiap request: `AuthenticatedUser` memvalidasi JWT dan akun platform terlebih dahulu, lalu authorization layer memeriksa keanggotaan/role toko. Tidak ada pembacaan `users.role`/`users.store_id` legacy untuk keputusan ini. `platformRole = "admin"` **tidak** otomatis menjadi `owner`/`staff` toko mana pun; admin tetap harus punya baris `store_members` yang sah.
 
-Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A/FIN-04/FIN-05):
-- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), seluruh operasi pesanan (list, create, detail, update), seluruh operasi pengeluaran tetap FIN-03A, membuat akun finansial FIN-05, serta void transaksi dan koreksi order FIN-04.
-- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap). Untuk FIN-04, `staff` boleh membaca daftar/detail transaksi dan mencatat manual income/expense variable, tetapi tidak boleh void/reversal atau mengoreksi order. Untuk FIN-05, `staff` boleh membaca daftar akun finansial toko tetapi tidak boleh membuat akun.
+Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A/FIN-04/FIN-05/FIN-07):
+- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), seluruh operasi pesanan (list, create, detail, update), seluruh operasi pengeluaran tetap FIN-03A, membuat akun finansial FIN-05, membuat/mengubah/mengaktifkan/menonaktifkan kategori finansial FIN-07, serta void transaksi dan koreksi order FIN-04.
+- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap). Untuk FIN-04, `staff` boleh membaca daftar/detail transaksi dan mencatat manual income/expense variable, tetapi tidak boleh void/reversal atau mengoreksi order. Untuk FIN-05, `staff` boleh membaca daftar akun finansial toko tetapi tidak boleh membuat akun. Untuk FIN-07, `staff` boleh membaca daftar kategori finansial tetapi tidak boleh membuat, mengubah nama, atau mengubah status aktifnya.
 - `POST /stores`: tidak membutuhkan role toko yang sudah ada; setiap user aktif terautentikasi dapat membuat toko baru dan otomatis menjadi `owner` toko tersebut.
-- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`; `ViewFinancialAccounts` = `owner`+`staff`; `CreateFinancialAccount` = `owner`; `ViewFinancialTransactions`/`RecordManualFinancialTransaction` = `owner`+`staff`; `VoidFinancialTransaction`/`CorrectOrderFinancials` = `owner`.
+- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`; `ViewFinancialAccounts` = `owner`+`staff`; `CreateFinancialAccount` = `owner`; `ViewFinancialCategories` = `owner`+`staff`; `ManageFinancialCategories` = `owner`; `ViewFinancialTransactions`/`RecordManualFinancialTransaction` = `owner`+`staff`; `VoidFinancialTransaction`/`CorrectOrderFinancials` = `owner`.
 - Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH` toko atau create/update pesanan) → `403 FORBIDDEN`.
 - `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi. Pembuatan toko lewat `POST /stores` selalu membuat role `owner` untuk pemanggil; role tidak dapat dikirim di body.
 
@@ -600,6 +605,10 @@ Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A/FIN-04/FIN-05):
 | GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | JWT + anggota toko (`owner`/`staff`) | Detail reminder (FIN-03A) |
 | POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | JWT + anggota toko (`owner`/`staff`) | Konfirmasi pembayaran reminder (FIN-03A) |
 | GET/POST | `/stores/{storeId}/financial-accounts` | GET `owner`/`staff`, POST `owner` | Daftar/buat akun finansial toko (FIN-05) |
+| GET/POST | `/stores/{storeId}/financial-categories` | GET `owner`/`staff`, POST `owner` | Daftar/buat kategori finansial toko (FIN-07) |
+| PATCH | `/stores/{storeId}/financial-categories/{categoryId}` | JWT + `owner` toko | Ubah nama kategori finansial (FIN-07) |
+| POST | `/stores/{storeId}/financial-categories/{categoryId}/activate` | JWT + `owner` toko | Aktifkan kembali kategori finansial (FIN-07) |
+| POST | `/stores/{storeId}/financial-categories/{categoryId}/deactivate` | JWT + `owner` toko | Nonaktifkan kategori finansial (FIN-07) |
 | GET/POST | `/stores/{storeId}/financial-transactions` | JWT + anggota toko (`owner`/`staff`) | Daftar/catat manual transaksi finansial (FIN-04) |
 | GET | `/stores/{storeId}/financial-transactions/{transactionId}` | JWT + anggota toko (`owner`/`staff`) | Detail transaksi + cash movement (FIN-04) |
 | POST | `/stores/{storeId}/financial-transactions/{transactionId}/void` | JWT + `owner` toko | Void transaksi + reversal (FIN-04) |
@@ -613,7 +622,7 @@ Dalam **satu transaksi PostgreSQL** endpoint ini:
 2. memvalidasi `categoryId`;
 3. membuat record `stores`;
 4. membuat membership `owner` di `store_members` untuk `AuthenticatedUser.user_id`;
-5. memanggil `domain::finance::provision_store_defaults` untuk membuat kategori income default `Penjualan` dan akun default `Kas`;
+5. memanggil `domain::finance::provision_store_defaults` untuk membuat kategori income default `Penjualan`, kategori sistem fixed expense `Other`, dan akun default `Kas`;
 6. commit hanya jika seluruh langkah berhasil; kegagalan salah satu langkah me-rollback toko, membership, dan default.
 
 `201`: `{ "store": { "id": "uuid", "name": "...", "categoryId": 1, "createdAt": "...", "updatedAt": "..." }, "membership": { "role": "owner" } }`.
@@ -741,6 +750,63 @@ Status: **aktif** di router Axum. Semua route berada di bawah `/api/v1/stores/{s
 ### Database dan test
 - Memakai tabel `financial_accounts` dari migration `0006` + kolom `is_default`/partial unique index `financial_accounts_store_default_key` dari migration `0009`; tidak ada migration baru dan migration historis tidak diubah.
 - Test integrasi PostgreSQL nyata melalui router Axum: `backend/tests/fin05_financial_accounts.rs` (create cash/bank/ewallet + respons/row DB, default `openingBalance`/`openingBalanceAt`, nilai eksplisit, default FIN-02 tetap utuh, list + filter `isActive`, otorisasi owner/staff, non-member/lintas toko `404`, validasi input tanpa row parsial, create bersamaan).
+
+---
+
+## Kategori Finansial (FIN-07 — PostgreSQL)
+
+Status: **aktif** di router Axum. Semua route berada di bawah `/api/v1/stores/{storeId}/financial-categories`, memakai JWT `AuthenticatedUser` + `store_members`, dan menjalankan otorisasi di dalam transaksi PostgreSQL yang sama dengan query/mutasi (`authorize_locked`: `users FOR SHARE` → `store_members FOR UPDATE` → row kategori `FOR UPDATE` untuk mutasi). `storeId` dan `categoryId` hanya diambil dari path; ID bukan UUID → `400 VALIDATION_ERROR`. Body memakai `deny_unknown_fields`. Non-member atau toko tidak ada → `404 NOT_FOUND`; kategori tidak ada atau milik toko lain → `404 NOT_FOUND`; anggota dengan role tidak berizin → `403 FORBIDDEN`; akun nonaktif/token invalid → `401 UNAUTHENTICATED`.
+
+| Method | Path | Request / Query | Response |
+| --- | --- | --- | --- |
+| GET | `/stores/{storeId}/financial-categories` | query opsional `transactionType=income\|expense`, `expenseType=fixed\|variable`, `isActive=true\|false` | `200 { "data": [FinancialCategory] }` |
+| POST | `/stores/{storeId}/financial-categories` | `{ "name", "transactionType", "expenseType"? }` | `201 { "category": FinancialCategory }` |
+| PATCH | `/stores/{storeId}/financial-categories/{categoryId}` | `{ "name" }` | `200 { "category": FinancialCategory }` |
+| POST | `/stores/{storeId}/financial-categories/{categoryId}/activate` | tanpa body | `200 { "category": FinancialCategory }` (`isActive: true`) |
+| POST | `/stores/{storeId}/financial-categories/{categoryId}/deactivate` | tanpa body | `200 { "category": FinancialCategory }` (`isActive: false`) |
+
+`FinancialCategory`:
+```json
+{
+  "id": "uuid", "storeId": "uuid", "name": "Kemasan",
+  "transactionType": "expense", "expenseType": "variable",
+  "isSystem": false, "isActive": true, "isDefault": false,
+  "createdAt": "2027-01-01T00:00:00Z", "updatedAt": "2027-01-01T00:00:00Z"
+}
+```
+
+### Aturan dan validasi
+- Klasifikasi kategori permanen: `income` wajib `expenseType` tidak dikirim atau `null`; `expense` wajib `expenseType = fixed` atau `variable`. `PATCH` hanya menerima `name` sehingga `transactionType`/`expenseType` atau field asing ditolak `400 VALIDATION_ERROR`.
+- `name` wajib, di-trim, 1–100 karakter (batas yang sama dengan check database). Kategori baru selalu `isSystem = false`, `isActive = true`, `isDefault = false`; field `id`/`storeId`/`isSystem`/`isActive`/`isDefault`/`createdAt`/`updatedAt` ditolak di body. Nama duplikat dalam satu toko diizinkan karena schema tidak mendefinisikan unique nama.
+- Kategori sistem (`is_system = true`, mis. `Penjualan` hasil provisioning FIN-02 dan `Other` hasil provisioning FIN-08) tetap dapat dibaca, tetapi rename/activate/deactivate ditolak `409 CONFLICT`. `isSystem`/`isDefault` tidak dapat ditulis client; kategori `Other` adalah sistem fixed expense aktif non-default, bukan kategori default expense (`isDefault = false`).
+- `activate`/`deactivate` bersifat idempotent dengan row/ID yang sama; status yang sama dikembalikan tanpa mengubah `updated_at`. Tidak ada endpoint delete: kategori nonaktif tetap tersimpan agar FK transaksi/template historis tidak rusak, dan tetap muncul di daftar default (tanpa filter `isActive`).
+- List dibatasi `store_id` dan diurutkan `transaction_type ASC`, `expense_type ASC NULLS FIRST`, `name ASC`, `id ASC` untuk hasil stabil. Bila `expenseType` dikirim tanpa `transactionType`, hasil dibatasi `transaction_type = 'expense'`; `expenseType` bersama `transactionType=income` ditolak `400 VALIDATION_ERROR`. Filter/query tidak dikenal ditolak `400`.
+- Kategori nonaktif tetap ditolak sebagai `categoryId` transaksi manual FIN-04/template FIN-03A oleh validasi yang sudah ada; kategori variable aktif dipakai FIN-04 untuk expense variable, kategori fixed aktif dipakai FIN-03A untuk template.
+
+### Error FIN-07
+- `400 VALIDATION_ERROR`: UUID path, filter/query tidak valid, nama kosong/>100, klasifikasi invalid, atau field asing/terlarang.
+- `401 UNAUTHENTICATED`: token tidak ada/invalid/kedaluwarsa atau akun nonaktif.
+- `403 FORBIDDEN`: `staff` mencoba create/rename/activate/deactivate.
+- `404 NOT_FOUND`: toko tidak ada/bukan anggota, atau kategori tidak ada/bukan milik toko pada path.
+- `409 CONFLICT`: mutasi kategori sistem atau pelanggaran integritas kategori.
+- `500 INTERNAL_ERROR`: kegagalan database tanpa detail internal (rollback penuh).
+
+### Database dan test
+- Memakai tabel `financial_categories` dari migration `0006` + kolom `is_default`/partial unique index dari migration `0009`; tidak ada migration baru dan migration historis tidak diubah.
+- Test integrasi PostgreSQL nyata melalui router Axum: `backend/tests/fin07_financial_categories.rs` (create income/fixed/variable + row DB, atribut default/sistem `Penjualan`, kategori sistem `Other` dari provisioning FIN-08, list/urutan/filter/kombinasi, rename dan aktivasi/deaktivasi idempotent, penolakan kategori sistem `409`, otorisasi owner/staff, non-member/lintas toko `404`, validasi tanpa row parsial, integrasi kategori variable dengan FIN-04 dan fixed dengan FIN-03A termasuk kategori nonaktif, konkurensi rename, rollback kegagalan DB terinjeksi).
+
+---
+
+## Kategori Sistem Fixed Expense `Other` (FIN-08 — PostgreSQL)
+
+Status: **aktif** tanpa endpoint baru; memakai route kategori FIN-07 dan template/reminder FIN-03A.
+
+- Setiap toko memiliki tepat satu kategori sistem fixed expense bernama tepat `Other` dengan `transactionType = expense`, `expenseType = fixed`, `isSystem = true`, `isActive = true`, dan `isDefault = false`. Kategori ini adalah fallback yang valid untuk `expenseCategoryId` template pengeluaran tetap dan tidak dapat diubah namanya atau dinonaktifkan lewat FIN-07 (`409 CONFLICT`).
+- Provisioning toko baru lewat `POST /api/v1/stores` membuat `Penjualan` (income, system/default/active), `Other` (expense/fixed, system/active/non-default), dan akun `Kas` (cash/default/active) dalam satu transaksi yang sama dengan toko dan membership `owner`; kegagalan salah satu default me-rollback seluruhnya.
+- Backfill migration `0014_default_fixed_expense_category_other.sql` menambahkan `Other` hanya untuk toko yang belum memiliki row target dengan kriteria `name = 'Other'`, `transaction_type = 'expense'`, `expense_type = 'fixed'`, dan `is_system = true` pada `store_id` yang sama. Kategori user non-system bernama `Other` tidak diubah dan tidak dianggap target seed. Unique partial index `financial_categories_system_other_fixed_key` hanya membatasi duplikat kategori sistem `Other` fixed per toko; kategori lain/user categories tetap bebas.
+- Alur penggunaan: `GET /api/v1/stores/{storeId}/financial-categories?transactionType=expense&expenseType=fixed&isActive=true` mengembalikan `Other` beserta `id`; client mengirim `id` tersebut sebagai `expenseCategoryId` ke `POST /api/v1/stores/{storeId}/fixed-expense-templates`. Template hanya menyimpan konfigurasi recurrence ke `fixed_expense_templates`; ia **belum** membuat `financial_transactions` atau `financial_cash_movements`. Reminder yang terbentuk juga belum menjadi transaksi. Baru saat konfirmasi pembayaran reminder FIN-03A dijalankan, sistem membuat actual fixed expense dan cash movement outflow secara atomik memakai kategori snapshot dari template.
+- Isolasi tenant: `Other` toko lain tidak terlihat pada listing FIN-07 toko sendiri dan ditolak `400 VALIDATION_ERROR` bila dipakai sebagai `expenseCategoryId` template lintas toko.
+- Test integrasi PostgreSQL nyata melalui router Axum: `backend/tests/fin08_default_fixed_expense_category.rs` (backfill idempotent untuk toko tanpa target, kategori user `Other` utuh, target existing tidak diduplikasi, provisioning toko baru + atribut locked rule, rollback kegagalan insert `Other`, unique index menolak duplikat sistem `Other` tanpa membatasi kategori user/lain, integrasi FIN-07 + FIN-03A tanpa expense dini, konfirmasi reminder membuat fixed expense/outflow dengan kategori snapshot, isolasi tenant).
 
 ---
 

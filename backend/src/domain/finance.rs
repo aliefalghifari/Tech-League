@@ -14,6 +14,7 @@ use crate::domain::repository::{row_bool, row_i64, row_opt_string, row_string};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreFinancialDefaults {
     pub income_category_id: String,
+    pub fixed_expense_category_id: String,
     pub default_account_id: String,
 }
 
@@ -22,7 +23,8 @@ pub fn order_completion_inflow_key(order_id: &str) -> String {
     format!("order:{order_id}:completion:inflow")
 }
 
-/// Buat kategori pendapatan sistem dan akun kas default untuk toko baru.
+/// Buat kategori pendapatan sistem (`Penjualan`), kategori fixed expense
+/// sistem (`Other`), dan akun kas default (`Kas`) untuk toko baru.
 ///
 /// Harus dipanggil oleh service pembuatan toko di dalam transaksi yang sama
 /// dengan insert `stores`, bukan melalui trigger database.
@@ -40,6 +42,16 @@ pub fn provision_store_defaults<C: GenericClient>(
             &[&store_id],
         )
         .map_err(DomainError::from)?;
+    let fixed_expense_category_row = client
+        .query_one(
+            "INSERT INTO financial_categories
+                (store_id, name, transaction_type, expense_type,
+                 is_system, is_active, is_default)
+             VALUES ($1::text::uuid, 'Other', 'expense', 'fixed', true, true, false)
+             RETURNING id::text AS id",
+            &[&store_id],
+        )
+        .map_err(DomainError::from)?;
     let account_row = client
         .query_one(
             "INSERT INTO financial_accounts
@@ -52,6 +64,7 @@ pub fn provision_store_defaults<C: GenericClient>(
         .map_err(DomainError::from)?;
     Ok(StoreFinancialDefaults {
         income_category_id: row_string(&category_row, "id")?,
+        fixed_expense_category_id: row_string(&fixed_expense_category_row, "id")?,
         default_account_id: row_string(&account_row, "id")?,
     })
 }

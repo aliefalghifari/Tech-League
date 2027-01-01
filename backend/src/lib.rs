@@ -9,6 +9,7 @@ pub mod db;
 pub mod domain;
 pub mod env;
 pub mod financial_accounts;
+pub mod financial_categories;
 pub mod financial_transactions;
 pub mod fixed_expenses;
 pub mod logging;

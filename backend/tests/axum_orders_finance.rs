@@ -583,7 +583,7 @@ async fn store_creation_provisions_finance_and_rolls_back_on_failure() {
 
     let income_defaults: Vec<(String, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT name, transaction_type, is_system, is_default, is_active \
-         FROM financial_categories WHERE store_id = $1::uuid",
+         FROM financial_categories WHERE store_id = $1::uuid ORDER BY name",
     )
     .bind(&store_id)
     .fetch_all(pool.pool())
@@ -591,13 +591,16 @@ async fn store_creation_provisions_finance_and_rolls_back_on_failure() {
     .expect("default kategori finansial");
     assert_eq!(
         income_defaults,
-        vec![(
-            "Penjualan".to_owned(),
-            "income".to_owned(),
-            true,
-            true,
-            true
-        )]
+        vec![
+            ("Other".to_owned(), "expense".to_owned(), true, false, true),
+            (
+                "Penjualan".to_owned(),
+                "income".to_owned(),
+                true,
+                true,
+                true
+            ),
+        ]
     );
 
     let account_defaults: Vec<(String, String, bool, bool)> = sqlx::query_as(

@@ -194,6 +194,36 @@ TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
 cargo test --offline --test fin06_order_payment_accounts
 ```
 
+Integration test kategori finansial (`tests/fin07_financial_categories.rs`, FIN-07) memakai database
+test bermigrasi sampai `0014_default_fixed_expense_category_other.sql` dengan TLS + CA root. Test
+mencakup create income/expense fixed/expense variable, atribut sistem/default kategori `Penjualan`
+dan kategori sistem `Other` FIN-08, list + filter/urutan, rename, activate/deactivate idempotent,
+perlindungan kategori sistem `409`, otorisasi owner/staff, non-member/lintas toko `404`, validasi
+tanpa row parsial, integrasi kategori dengan FIN-04/FIN-03A, konkurensi rename, dan rollback
+kegagalan DB:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
+cargo test --offline --test fin07_financial_categories
+```
+
+Integration test kategori sistem fixed expense `Other` (`tests/fin08_default_fixed_expense_category.rs`,
+FIN-08) memakai database test bermigrasi sampai `0014_default_fixed_expense_category_other.sql` dengan
+TLS + CA root. Test mencakup backfill idempotent toko existing, kategori user non-system `Other`
+tetap utuh, target sistem existing tidak diduplikasi, provisioning toko baru (`Penjualan`, `Other`,
+`Kas`) atomik + rollback kegagalan insert `Other`, unique partial index anti-duplikasi yang tidak
+membatasi kategori user/lain, integrasi FIN-07 + FIN-03A tanpa membuat expense saat template/reminder,
+konfirmasi reminder membuat fixed expense/outflow dengan kategori snapshot, dan isolasi tenant:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
+cargo test --offline --test fin08_default_fixed_expense_category
+```
+
 Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
 database test bermigrasi yang sama dengan TLS + CA root. Test mencakup AuthN/platform AuthZ,
 rate limit `register`/`login`/`refresh` (termasuk tanpa efek samping DB), otorisasi toko
@@ -224,4 +254,4 @@ cargo clippy --all-targets --offline -- -D warnings
 Catatan: Clippy saat ini masih gagal pada 2 lint legacy `too_many_arguments`
 (`src/domain/qc/service.rs`, `src/domain/sales/service.rs`) yang berada di luar scope AXUM-05
 (ditambah 1 warning legacy `unused variable` di `tests/http_api.rs` saat seluruh target diperiksa);
-file FIN-03A, FIN-04, FIN-05, dan FIN-06 lolos clippy dengan allow lint legacy tersebut.
+file FIN-03A, FIN-04, FIN-05, FIN-06, FIN-07, dan FIN-08 lolos clippy dengan allow lint legacy tersebut.

@@ -10,7 +10,7 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: [Migration; 13] = [
+pub const MIGRATIONS: [Migration; 14] = [
     Migration {
         version: "0001_init_schema.sql",
         sql: include_str!("../../migrations/0001_init_schema.sql"),
@@ -62,6 +62,10 @@ pub const MIGRATIONS: [Migration; 13] = [
     Migration {
         version: "0013_order_payment_account_selection.sql",
         sql: include_str!("../../migrations/0013_order_payment_account_selection.sql"),
+    },
+    Migration {
+        version: "0014_default_fixed_expense_category_other.sql",
+        sql: include_str!("../../migrations/0014_default_fixed_expense_category_other.sql"),
     },
 ];
 

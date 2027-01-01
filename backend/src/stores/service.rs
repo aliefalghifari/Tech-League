@@ -43,6 +43,9 @@ const CORRECT_ORDER_FINANCIALS_ROLES: &[StoreRole] = &[StoreRole::Owner];
 // FIN-05: daftar akun boleh owner+staff; pembuatan akun hanya owner.
 const VIEW_FINANCIAL_ACCOUNTS_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
 const CREATE_FINANCIAL_ACCOUNT_ROLES: &[StoreRole] = &[StoreRole::Owner];
+// FIN-07: baca kategori boleh owner+staff; create/rename/status hanya owner.
+const VIEW_FINANCIAL_CATEGORIES_ROLES: &[StoreRole] = &[StoreRole::Owner, StoreRole::Staff];
+const MANAGE_FINANCIAL_CATEGORIES_ROLES: &[StoreRole] = &[StoreRole::Owner];
 
 /// Operasi toko yang membutuhkan pemeriksaan role toko.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +82,10 @@ pub enum StoreAction {
     ViewFinancialAccounts,
     /// Membuat akun finansial baru: hanya `owner`.
     CreateFinancialAccount,
+    /// Melihat daftar kategori finansial toko: `owner` dan `staff`.
+    ViewFinancialCategories,
+    /// Membuat/mengubah/mengaktifkan/menonaktifkan kategori finansial: hanya `owner`.
+    ManageFinancialCategories,
 }
 
 /// Daftar role yang diizinkan untuk sebuah operasi toko.
@@ -100,6 +107,8 @@ pub fn allowed_roles(action: StoreAction) -> &'static [StoreRole] {
         StoreAction::CorrectOrderFinancials => CORRECT_ORDER_FINANCIALS_ROLES,
         StoreAction::ViewFinancialAccounts => VIEW_FINANCIAL_ACCOUNTS_ROLES,
         StoreAction::CreateFinancialAccount => CREATE_FINANCIAL_ACCOUNT_ROLES,
+        StoreAction::ViewFinancialCategories => VIEW_FINANCIAL_CATEGORIES_ROLES,
+        StoreAction::ManageFinancialCategories => MANAGE_FINANCIAL_CATEGORIES_ROLES,
     }
 }
 
@@ -518,6 +527,22 @@ mod tests {
             StoreRole::Staff,
             StoreAction::CreateFinancialAccount
         ));
+        assert!(role_allows(
+            StoreRole::Owner,
+            StoreAction::ViewFinancialCategories
+        ));
+        assert!(role_allows(
+            StoreRole::Staff,
+            StoreAction::ViewFinancialCategories
+        ));
+        assert!(role_allows(
+            StoreRole::Owner,
+            StoreAction::ManageFinancialCategories
+        ));
+        assert!(!role_allows(
+            StoreRole::Staff,
+            StoreAction::ManageFinancialCategories
+        ));
         for action in [
             StoreAction::ViewStore,
             StoreAction::ManageStore,
@@ -535,6 +560,8 @@ mod tests {
             StoreAction::CorrectOrderFinancials,
             StoreAction::ViewFinancialAccounts,
             StoreAction::CreateFinancialAccount,
+            StoreAction::ViewFinancialCategories,
+            StoreAction::ManageFinancialCategories,
         ] {
             for role in [StoreRole::Owner, StoreRole::Staff] {
                 assert_eq!(

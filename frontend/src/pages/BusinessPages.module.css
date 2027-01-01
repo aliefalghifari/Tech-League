@@ -1775,6 +1775,22 @@
 .feItemActions > .fixedPayButton { border-color: #2563eb; color: white; background: #2563eb; }
 .feAddItem { box-sizing: border-box; width: calc(100% - 24px); flex: 0 0 auto; min-height: 38px; margin: 0 12px 12px; display: flex; justify-content: center; align-items: center; gap: 8px; border: 1px dashed #fb7185; border-radius: 11px; color: #e11d48; background: #fffafa; font-size: 12px; font-weight: 700; cursor: pointer; }
 .feCyclePill { flex: 0 0 auto; padding: 7px 12px; color: #2563eb; background: #eff6ff; border-radius: 999px; font-size: 10px; font-weight: 700; }
+.feAddItemPill { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; padding: 7px 12px; border: 1.5px solid #1e3a8a; border-radius: 999px; color: #ffffff; background: #2563eb; font-size: 10px; font-weight: 700; cursor: pointer; }
+.feAddItemPill:disabled { opacity: 0.6; cursor: not-allowed; }
+.feTabRow { display: flex; align-items: center; gap: 6px; padding: 0 2px; border-bottom: 1px solid var(--border); }
+.feTabButton { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-muted); font-size: 12px; font-weight: 600; padding: 8px 10px; cursor: pointer; }
+.feTabActive { color: #2563eb; border-bottom-color: #2563eb; }
+.feRefreshButton { margin-left: auto; width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 8px; background: white; color: var(--text-muted); cursor: pointer; }
+.feRefreshButton:disabled { opacity: 0.5; cursor: not-allowed; }
+.feFilterRow { display: flex; flex-wrap: wrap; gap: 6px; }
+.feFilterChip { padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: white; color: var(--text-muted); font-size: 10px; font-weight: 600; cursor: pointer; }
+.feFilterChipActive { border-color: #2563eb; background: #eff6ff; color: #2563eb; }
+.feBannerError { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border: 1px solid #fecaca; border-radius: 10px; background: #fef2f2; color: #b91c1c; font-size: 12px; }
+.feBannerError button, .feBannerSuccess button { border: 0; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; padding: 2px; }
+.feBannerSuccess { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border: 1px solid #bbf7d0; border-radius: 10px; background: #f0fdf4; color: #166534; font-size: 12px; }
+.feStatusOverdue { color: #b91c1c; background: #fee2e2; }
+.feTemplateInactive { background: #f8fafc; border-color: #cbd5e1; opacity: 0.88; }
+.feMetaFootnote { font-size: 10px; color: var(--text-muted); text-align: right; }
 .feWarningLink { flex: 0 0 auto; border: 0; background: transparent; color: #dc2626; font-size: 11px; padding: 7px; cursor: pointer; }
 .fixedDialog.feScheduleDialog, .fixedDialog.feInfoDialog, .fixedDialog.feItemDialog, .fixedDialog.feVerifyDialog, .fixedDialog.feWarningDialog { width: min(560px, calc(100vw - 32px)); max-height: min(90vh, 820px); padding: 0; overflow: auto; border: 1px solid #dbe3ee; border-radius: 20px; background: #fff; color: #111827; box-shadow: 0 24px 80px #0f172a38; }
 .fixedDialog.feScheduleDialog::backdrop, .fixedDialog.feInfoDialog::backdrop, .fixedDialog.feItemDialog::backdrop, .fixedDialog.feVerifyDialog::backdrop, .fixedDialog.feWarningDialog::backdrop { background: #17212ecc; backdrop-filter: blur(3px); }
@@ -1786,7 +1802,29 @@
 .feDialogBody { display: grid; gap: 22px; padding: 22px 26px; }
 .feScheduleDialog .fixedFormLabel, .feItemDialog .fixedFormLabel { display: grid; gap: 8px; color: #111827; font-size: 13px; font-weight: 700; }
 .feDateRow { display: flex; gap: 10px; }
-.feDateRow input, .feItemDialog input { box-sizing: border-box; min-width: 0; width: 100%; height: 44px; padding: 0 13px; border: 1px solid #dbe3ee; border-radius: 12px; background: #fff; color: #111827; font: inherit; font-weight: 500; }
+.feDateRow input, .feItemDialog input, .feScheduleDialog input[type="text"], .feWizardSelect { box-sizing: border-box; min-width: 0; width: 100%; height: 44px; padding: 0 13px; border: 1px solid #dbe3ee; border-radius: 12px; background: #fff; color: #111827; font: inherit; font-weight: 500; }
+.feScheduleDialog .feAmountInput input { padding-left: 42px; }
+.feWizardSelect:disabled { background: #f8fafc; color: #64748b; cursor: not-allowed; }
+.feWizardSteps { display: flex; align-items: center; gap: 10px; padding: 14px 26px; border-bottom: 1px solid #edf1f6; background: #f8fafc; }
+.feWizardStep { display: inline-flex; align-items: center; gap: 8px; color: #64748b; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.feWizardStep > span { width: 22px; height: 22px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid #cbd5e1; border-radius: 50%; background: #fff; font-size: 11px; font-weight: 700; }
+.feWizardStepActive { color: #1e3a8a; }
+.feWizardStepActive > span { border-color: #2563eb; background: #2563eb; color: #fff; }
+.feWizardStepDone { color: #2563eb; }
+.feWizardStepDone > span { border-color: #2563eb; background: #eff6ff; color: #2563eb; }
+.feWizardDivider { flex: 1 1 20px; height: 1px; background: #dbe3ee; }
+.feFieldError { color: #dc2626; font-size: 12px; font-weight: 500; }
+.feFieldHint { color: #64748b; font-size: 12px; font-weight: 400; line-height: 1.45; }
+.feWizardNotice { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border: 1px solid #bfdbfe; border-radius: 12px; background: #eff6ff; color: #1e3a8a; font-size: 12px; line-height: 1.5; }
+.feWizardNotice > svg { flex: 0 0 auto; margin-top: 1px; color: #2563eb; }
+@media (max-width: 520px) {
+  .feWizardSteps { padding: 12px 18px; gap: 8px; }
+  .feWizardStep strong { font-size: 11px; }
+  .feDialogBody { padding: 18px; }
+  .feDialogFooter { padding: 14px 18px 18px; }
+  .feFrequency { flex-direction: column; }
+  .feDateRow { flex-direction: column; }
+}
 .feFrequency { display: flex; gap: 10px; margin: 0; padding: 0; border: 0; }
 .feFrequency legend { margin-bottom: 10px; color: #111827; font-size: 13px; font-weight: 700; }
 .feFrequency button { position: relative; flex: 1; min-width: 0; min-height: 80px; display: grid; align-content: center; gap: 5px; padding: 12px; border: 1px solid #dbe3ee; border-radius: 13px; text-align: left; color: #111827; background: white; cursor: pointer; }

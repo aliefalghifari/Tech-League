@@ -1,8 +1,8 @@
 //! Pembuatan toko eksplisit untuk runtime Axum (AXUM-10).
 //!
-//! Toko, membership `owner`, dan default finansial (`Penjualan`/`Kas`) dibuat
-//! dalam satu transaksi PostgreSQL; kegagalan salah satu langkah me-rollback
-//! seluruhnya.
+//! Toko, membership `owner`, dan default finansial (`Penjualan`/`Other`/`Kas`)
+//! dibuat dalam satu transaksi PostgreSQL; kegagalan salah satu langkah
+//! me-rollback seluruhnya.
 
 use postgres::Row;
 

@@ -145,15 +145,9 @@ const SalesPerformance = memo(function SalesPerformance() {
   );
 });
 
-export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
+export function DashboardPage({ themeControl, storeId }: { themeControl?: ReactNode; storeId?: string | null }) {
   const [showTransactionInfo, setShowTransactionInfo] = useState(false);
-  const [totalAsset, setTotalAsset] = useState(dashboardTotals.netProfit);
-  const [outcome, setOutcome] = useState(dashboardTotals.fixedExpense + dashboardTotals.variableExpense);
   const transactionDialog = useRef<HTMLDialogElement>(null);
-  const handleFixedBalancesChange = useCallback(({ totalAsset: nextAsset, outcome: nextOutcome }: { totalAsset: number; outcome: number }) => {
-    setTotalAsset(nextAsset);
-    setOutcome(nextOutcome);
-  }, []);
 
   useEffect(() => {
     const dialog = transactionDialog.current;
@@ -185,16 +179,16 @@ export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
             <button type="button" onClick={() => setShowTransactionInfo(true)}>+ Catat</button>
           </header>
           <div className={s.assetValueLine}>
-            <strong>{rupiah(totalAsset)}</strong>
+            <strong>{rupiah(dashboardTotals.netProfit)}</strong>
             <span><ArrowRight size={13} aria-hidden="true" /> +15,8%</span>
           </div>
           <p>Margin bersih {new Intl.NumberFormat("id-ID").format(dashboardTotals.profitMargin)}%</p>
-          <small>Updated just now</small>
+          <small>Data contoh Juni 2026</small>
         </article>
 
         <div className={s.dashboardMetricGrid}>
           <Metric label="Income" value={rupiah(dashboardTotals.income)} note="Bulan ini" icon={<Wallet size={15} aria-hidden="true" />} />
-          <Metric label="Outcome" value={rupiah(outcome)} note="Tetap & tidak tetap" icon={<CreditCard size={15} aria-hidden="true" />} />
+          <Metric label="Outcome" value={rupiah(dashboardTotals.fixedExpense + dashboardTotals.variableExpense)} note="Tetap & tidak tetap" icon={<CreditCard size={15} aria-hidden="true" />} />
           <Metric label="Laba" value={rupiah(dashboardTotals.netProfit)} note={`Margin ${new Intl.NumberFormat("id-ID").format(dashboardTotals.profitMargin)}%`} icon={<Wallet size={15} aria-hidden="true" />} />
           <Metric label="Arus keuangan" value={rupiah(dashboardTotals.cashFlow)} note="Positif" icon={<ChartNoAxesColumn size={15} aria-hidden="true" />} positive />
           <Metric label="Target Bulanan" value={`${dashboardTotals.monthlyTargetProgress}%`} note={`Target ${(dashboardTotals.monthlyTarget / 1_000_000).toLocaleString("id-ID")}jt`} icon={<CircleAlert size={15} aria-hidden="true" />} />
@@ -204,7 +198,7 @@ export function DashboardPage({ themeControl }: { themeControl?: ReactNode }) {
 
       <section className={s.dashboardGrid} aria-label="Grafik dan transaksi">
         <SalesPerformance />
-        <FixedExpensesTracker onBalancesChange={handleFixedBalancesChange} />
+        <FixedExpensesTracker storeId={storeId} />
       </section>
 
       <AssistantWidget />
