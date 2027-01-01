@@ -45,7 +45,7 @@ pub const CATEGORY_CODES: [&str; 6] = [
 pub const MIN_CATEGORIES: i64 = 6;
 
 /// Kolom kritis yang diverifikasi agar skema parsial/versi salah tidak lolos.
-pub const REQUIRED_COLUMNS: [(&str, &str); 37] = [
+pub const REQUIRED_COLUMNS: [(&str, &str); 42] = [
     ("stores", "id"),
     ("stores", "category_id"),
     ("users", "store_id"),
@@ -73,6 +73,7 @@ pub const REQUIRED_COLUMNS: [(&str, &str); 37] = [
     ("orders", "store_id"),
     ("orders", "order_number"),
     ("orders", "payment_status"),
+    ("orders", "payment_account_id"),
     ("order_items", "order_id"),
     ("order_items", "product_id"),
     ("qc_sops", "store_id"),
@@ -83,6 +84,10 @@ pub const REQUIRED_COLUMNS: [(&str, &str); 37] = [
     ("refresh_sessions", "user_id"),
     ("refresh_sessions", "token_hash"),
     ("refresh_sessions", "expires_at"),
+    ("order_financial_corrections", "id"),
+    ("order_financial_corrections", "order_id"),
+    ("order_financial_correction_items", "order_item_id"),
+    ("order_financial_cash_adjustments", "account_id"),
 ];
 
 #[derive(Debug)]

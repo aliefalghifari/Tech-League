@@ -502,7 +502,7 @@ fn financial_schema_tables_columns_and_indexes_exist() {
 
     for (index_name, predicate) in [
         (
-            "financial_transactions_order_completion_order_key",
+            "financial_transactions_order_completion_posted_order_key",
             "order_completion",
         ),
         ("financial_cash_movements_reversal_of_key", "reversal_of_id"),
@@ -523,6 +523,13 @@ fn financial_schema_tables_columns_and_indexes_exist() {
             definition.contains(predicate),
             "index {index_name} harus memakai predikat {predicate}: {definition}"
         );
+        if index_name == "financial_transactions_order_completion_posted_order_key" {
+            assert!(
+                definition.contains("status = 'posted'")
+                    && definition.contains("source_type = 'order_completion'"),
+                "index order_completion harus partial posted: {definition}"
+            );
+        }
     }
 
     let trigger_count: i64 = client

@@ -8,6 +8,8 @@ pub mod config;
 pub mod db;
 pub mod domain;
 pub mod env;
+pub mod financial_accounts;
+pub mod financial_transactions;
 pub mod fixed_expenses;
 pub mod logging;
 pub mod orders;

@@ -201,6 +201,7 @@ fn patch(
             requested_status: status.map(str::to_owned),
             requested_payment: payment.map(str::to_owned),
             notes: None,
+            payment_account_id: None,
         },
     )
 }
@@ -219,6 +220,7 @@ fn create_order(
             customer_phone: None,
             customer_address: None,
             notes: None,
+            payment_account_id: fixture.account_id.clone(),
             items: vec![NewOrderItem {
                 product_id: fixture.product_id.clone(),
                 quantity,

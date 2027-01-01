@@ -14,6 +14,8 @@ Skema PostgreSQL untuk backend TechLeague (`docs/api.md`). Target: PostgreSQL 13
 - `0009_financial_order_income_defaults.sql` — FIN-02: kolom `is_default` pada `financial_categories` dan `financial_accounts` dengan unique partial index per toko, backfill kategori sistem `Penjualan` dan akun kas `Kas` untuk toko existing, serta kolom `financial_cash_movements.idempotency_key` dengan unique constraint untuk idempotensi inflow order.
 - `0010_stock_movement_actor_store_members.sql` — AXUM-10: memperbarui trigger `stock_movements_integrity` agar aktor `created_by` divalidasi melalui `store_members` untuk toko produk (dengan fallback kompatibilitas `users.store_id` untuk data legacy); runtime Axum tetap tidak memakai `users.store_id`.
 - `0011_fixed_expense_templates_reminders.sql` — FIN-03A: menambahkan `users.timezone` (default `Asia/Jakarta`, validasi IANA via `pg_timezone_names`), tabel `fixed_expense_templates` dan `fixed_expense_reminders` dengan composite FK tenant-scoping, unique `(template_id, due_date)` dan `actual_transaction_id`, constraint status/konfirmasi, trigger kategori fixed, serta index query reminder per toko/status/tanggal.
+- `0012_financial_transaction_corrections.sql` — FIN-04: mengganti unique partial index `order_completion` menjadi `financial_transactions_order_completion_posted_order_key` (maksimal satu income posted per order; income lama void tetap tersimpan), menambah unique `order_items (id, order_id)`, serta tabel histori `order_financial_corrections`, `order_financial_correction_items`, dan audit cash adjustment `order_financial_cash_adjustments` dengan composite FK tenant-scoping, check, unique relasi, dan index query.
+- `0013_order_payment_account_selection.sql` — FIN-06: menambah `orders.payment_account_id uuid` nullable (kompatibilitas order historis), composite FK tenant-scoped `(payment_account_id, store_id)` → `financial_accounts (id, store_id)` dengan `ON DELETE RESTRICT`, index `(store_id, payment_account_id)`, serta backfill aman order lama ke akun default aktif toko bila tersedia (order lain tetap `NULL` dan memakai fallback FIN-02 saat inflow).
 
 ## Menerapkan
 Cara disarankan (runner membungkus tiap migrasi + baris ledger `schema_migrations` dalam satu transaksi, melewati versi yang sudah tercatat di ledger, dan memverifikasi checksum file lama):
@@ -45,7 +47,9 @@ for file in \
     migrations/0008_financial_void_reversal_guard.sql \
     migrations/0009_financial_order_income_defaults.sql \
     migrations/0010_stock_movement_actor_store_members.sql \
-    migrations/0011_fixed_expense_templates_reminders.sql
+    migrations/0011_fixed_expense_templates_reminders.sql \
+    migrations/0012_financial_transaction_corrections.sql \
+    migrations/0013_order_payment_account_selection.sql
 do
     version="$(basename "$file")"
     applied="$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc \
@@ -80,15 +84,15 @@ ALTER TABLE public.users_supabase_legacy
 COMMIT;
 ```
 
-3. Jalankan `cargo run --bin migrate` dari `backend/` dengan `DATABASE_URL` Supabase Session Pooler (port 5432). Runner menerapkan seluruh migrasi yang belum tercatat (saat ini `0001`–`0011`); `0004` mengarahkan ulang FK `refresh_sessions.user_id` ke `users.id` baru.
+3. Jalankan `cargo run --bin migrate` dari `backend/` dengan `DATABASE_URL` Supabase Session Pooler (port 5432). Runner menerapkan seluruh migrasi yang belum tercatat (saat ini `0001`–`0013`); `0004` mengarahkan ulang FK `refresh_sessions.user_id` ke `users.id` baru.
 4. Jangan menghapus `users_supabase_legacy` tanpa persetujuan; tabel legacy (`users.role`, `users.store_id`) dipertahankan untuk kompatibilitas.
 
 Catatan TLS: Session Pooler memakai rantai sertifikat **Supabase Root 2021 CA** yang tidak ada di trust store OS, sehingga koneksi `postgres`/native-tls gagal verifikasi bila `DATABASE_SSL_ROOT_CERT` kosong. Isi env tersebut dengan file CA root Supabase (tetap ke host/port Session Pooler dari `DATABASE_URL`).
 
-Database baru/kosong tidak memerlukan langkah rename ini. Database legacy repo (13 tabel, `users` dengan `full_name`/`store_id`) cukup menjalankan runner untuk menerapkan migrasi yang belum tercatat (`0004` sampai versi terbaru, saat ini `0011`).
+Database baru/kosong tidak memerlukan langkah rename ini. Database legacy repo (13 tabel, `users` dengan `full_name`/`store_id`) cukup menjalankan runner untuk menerapkan migrasi yang belum tercatat (`0004` sampai versi terbaru, saat ini `0013`).
 
 ## Aturan
-- File migrasi yang sudah diterapkan **jangan diubah**. Perubahan skema = file baru bernomor urut berikutnya setelah versi terbaru (saat ini `0011_...sql`).
+- File migrasi yang sudah diterapkan **jangan diubah**. Perubahan skema = file baru bernomor urut berikutnya setelah versi terbaru (saat ini `0013_...sql`).
 - Semua perubahan skema lewat migrasi SQL; tidak ada ORM.
 - Waktu disimpan sebagai `timestamptz`; uang sebagai `bigint` rupiah (tanpa desimal); ID sebagai `uuid` (`gen_random_uuid()`).
 - `users.platform_role` hanya `user`/`admin`; store role (`owner`/`staff`) hanya di `store_members`.

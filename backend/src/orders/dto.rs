@@ -44,6 +44,7 @@ pub struct CreateOrderRequest {
     pub customer_phone: Option<String>,
     pub customer_address: Option<String>,
     pub notes: Option<String>,
+    pub payment_account_id: Option<String>,
     pub items: Option<Vec<CreateOrderItemRequest>>,
 }
 
@@ -64,6 +65,8 @@ pub struct UpdateOrderRequest {
     pub payment_status: PatchField<String>,
     #[serde(default)]
     pub notes: PatchField<String>,
+    #[serde(default)]
+    pub payment_account_id: PatchField<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -168,6 +171,19 @@ impl CreateOrderRequest {
             )?),
             None => None,
         };
+        let payment_account_id = match self.payment_account_id {
+            Some(raw) => normalize_uuid_field(
+                &raw,
+                "paymentAccountId",
+                "Format ID akun pembayaran tidak valid.",
+            )?,
+            None => {
+                return Err(DomainError::validation_field(
+                    "paymentAccountId",
+                    "Akun pembayaran wajib diisi.",
+                ));
+            }
+        };
 
         let raw_items = match self.items {
             Some(items) => items,
@@ -232,6 +248,7 @@ impl CreateOrderRequest {
             customer_phone,
             customer_address,
             notes,
+            payment_account_id,
             items,
         })
     }
@@ -288,10 +305,26 @@ impl UpdateOrderRequest {
             )?)),
         };
 
+        let payment_account_id = match self.payment_account_id {
+            PatchField::Missing => None,
+            PatchField::Null => {
+                return Err(DomainError::validation_field(
+                    "paymentAccountId",
+                    "Akun pembayaran tidak dapat dihapus.",
+                ));
+            }
+            PatchField::Value(value) => Some(normalize_uuid_field(
+                &value,
+                "paymentAccountId",
+                "Format ID akun pembayaran tidak valid.",
+            )?),
+        };
+
         Ok(UpdateOrder {
             requested_status,
             requested_payment,
             notes,
+            payment_account_id,
         })
     }
 }

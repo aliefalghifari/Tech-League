@@ -20,6 +20,7 @@ pub struct NewOrder {
     pub customer_phone: Option<String>,
     pub customer_address: Option<String>,
     pub notes: Option<String>,
+    pub payment_account_id: String,
     pub items: Vec<NewOrderItem>,
 }
 
@@ -27,6 +28,7 @@ pub struct UpdateOrder {
     pub requested_status: Option<String>,
     pub requested_payment: Option<String>,
     pub notes: Option<Option<String>>,
+    pub payment_account_id: Option<String>,
 }
 
 fn base_order_json(row: &Row) -> Result<Map<String, Value>, DomainError> {
@@ -58,6 +60,21 @@ fn base_order_json(row: &Row) -> Result<Map<String, Value>, DomainError> {
         json!(row_i64(row, "total_amount")?),
     );
     object.insert("notes".to_owned(), json!(row_opt_string(row, "notes")?));
+    let payment_account_id = row_opt_string(row, "payment_account_id")?;
+    let payment_account = match (
+        payment_account_id.as_deref(),
+        row_opt_string(row, "payment_account_name")?,
+        row_opt_string(row, "payment_account_type")?,
+    ) {
+        (Some(id), Some(name), Some(account_type)) => json!({
+            "id": id,
+            "name": name,
+            "accountType": account_type,
+        }),
+        _ => Value::Null,
+    };
+    object.insert("paymentAccountId".to_owned(), json!(payment_account_id));
+    object.insert("paymentAccount".to_owned(), payment_account);
     object.insert("paidAt".to_owned(), json!(row_opt_string(row, "paid_at")?));
     object.insert(
         "createdAt".to_owned(),
@@ -79,10 +96,15 @@ fn fetch_order<C: GenericClient>(
         .query_opt(
             "SELECT o.id::text AS id, o.order_number, o.customer_name, o.customer_phone,
                     o.customer_address, o.status, o.payment_status, o.total_amount, o.notes,
-                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
-                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at
+                    o.payment_account_id::text AS payment_account_id,
+                    fa.name AS payment_account_name,
+                    fa.account_type AS payment_account_type,
+                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS paid_at,
+                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at
              FROM orders o
+             LEFT JOIN financial_accounts fa
+                    ON fa.id = o.payment_account_id AND fa.store_id = o.store_id
              WHERE o.id = $1::text::uuid AND o.store_id = $2::text::uuid",
             &[&order_id, &store_id],
         )
@@ -149,12 +171,17 @@ pub fn list_orders<C: GenericClient>(
         .query(
             "SELECT o.id::text AS id, o.order_number, o.customer_name, o.customer_phone,
                     o.customer_address, o.status, o.payment_status, o.total_amount, o.notes,
-                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
-                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at,
+                    o.payment_account_id::text AS payment_account_id,
+                    fa.name AS payment_account_name,
+                    fa.account_type AS payment_account_type,
+                    to_char(o.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS paid_at,
+                    to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+                    to_char(o.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at,
                     (SELECT coalesce(sum(oi.quantity), 0)::bigint
                      FROM order_items oi WHERE oi.order_id = o.id) AS item_count
              FROM orders o
+             LEFT JOIN financial_accounts fa
+                    ON fa.id = o.payment_account_id AND fa.store_id = o.store_id
              WHERE o.store_id = $1::text::uuid
                AND ($2::text IS NULL OR o.status = $2::text)
                AND ($3::text IS NULL OR o.payment_status = $3::text)
@@ -217,6 +244,7 @@ pub fn create_order_in_tx<C: GenericClient>(
             &[&store_id],
         )
         .map_err(DomainError::from)?;
+    finance::validate_order_payment_account(client, store_id, &input.payment_account_id)?;
 
     let mut resolved = Vec::with_capacity(input.items.len());
     let mut total_amount: i64 = 0;
@@ -268,8 +296,8 @@ pub fn create_order_in_tx<C: GenericClient>(
     let order_row = client
         .query_one(
             "INSERT INTO orders (store_id, order_number, customer_name, customer_phone,
-                                 customer_address, total_amount, notes)
-             VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7)
+                                 customer_address, total_amount, notes, payment_account_id)
+             VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8::text::uuid)
              RETURNING id::text AS id",
             &[
                 &store_id,
@@ -279,6 +307,7 @@ pub fn create_order_in_tx<C: GenericClient>(
                 &input.customer_address,
                 &total_amount,
                 &input.notes,
+                &input.payment_account_id,
             ],
         )
         .map_err(DomainError::from)?;
@@ -340,7 +369,7 @@ pub fn update_order_in_tx(
     };
     let row = tx
         .query_opt(
-            "SELECT status, payment_status
+            "SELECT status, payment_status, payment_account_id::text AS payment_account_id
              FROM orders
              WHERE id = $1::text::uuid AND store_id = $2::text::uuid
              FOR UPDATE",
@@ -352,6 +381,7 @@ pub fn update_order_in_tx(
     };
     let current_status = row_string(&row, "status")?;
     let current_payment = row_string(&row, "payment_status")?;
+    let current_payment_account = row_opt_string(&row, "payment_account_id")?;
 
     let mut new_status = current_status.clone();
     if let Some(target) = input.requested_status {
@@ -374,6 +404,37 @@ pub fn update_order_in_tx(
     }
     let mark_paid = current_payment == "unpaid" && new_payment == "paid";
     let mark_completed = current_status != "completed" && new_status == "completed";
+
+    let mut new_payment_account: Option<String> = None;
+    if let Some(target_account) = input.payment_account_id {
+        let unchanged = current_payment_account.as_deref() == Some(target_account.as_str());
+        if !unchanged {
+            if current_payment != "unpaid" {
+                return Err(DomainError::conflict(
+                    "Akun pembayaran tidak dapat diubah setelah pesanan dibayar.",
+                ));
+            }
+            let has_movement = tx
+                .query_opt(
+                    "SELECT 1 AS present
+                     FROM financial_cash_movements m
+                     JOIN financial_transactions t
+                       ON t.id = m.transaction_id AND t.store_id = m.store_id
+                     WHERE m.store_id = $1::text::uuid
+                       AND t.order_id = $2::text::uuid
+                     LIMIT 1",
+                    &[&store_id, &order_id],
+                )
+                .map_err(DomainError::from)?;
+            if has_movement.is_some() {
+                return Err(DomainError::conflict(
+                    "Akun pembayaran tidak dapat diubah karena pesanan sudah memiliki pergerakan kas.",
+                ));
+            }
+            finance::validate_order_payment_account(tx, store_id, &target_account)?;
+            new_payment_account = Some(target_account);
+        }
+    }
 
     if current_status != "shipped" && new_status == "shipped" {
         let items = tx
@@ -405,7 +466,8 @@ pub fn update_order_in_tx(
          SET status = $3,
              payment_status = $4,
              notes = CASE WHEN $5::boolean THEN $6::text ELSE notes END,
-             paid_at = CASE WHEN $7::boolean THEN now() ELSE paid_at END
+             paid_at = CASE WHEN $7::boolean THEN now() ELSE paid_at END,
+             payment_account_id = COALESCE($8::text::uuid, payment_account_id)
          WHERE id = $1::text::uuid AND store_id = $2::text::uuid",
         &[
             &order_id,
@@ -415,6 +477,7 @@ pub fn update_order_in_tx(
             &notes_sent,
             &notes_value,
             &mark_paid,
+            &new_payment_account,
         ],
     )
     .map_err(DomainError::from)?;
