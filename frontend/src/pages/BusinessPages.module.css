@@ -1752,6 +1752,91 @@
   padding: 13px 14px 10px;
 }
 
+/* Fixed Expenses: bounded dashboard card with its own period scroller. */
+.feActivePanel { min-height: 420px; height: min(620px, 75vh); }
+.feActivePanel .fixedPeriodList { gap: 12px; }
+.feActivePanel .fixedPeriodCard { border-radius: 15px; }
+.feActivePanel .fixedPeriodSummary { cursor: default; }
+.feActivePanel .fixedPeriodTop > svg { display: none; }
+.feActivePanel .fixedPeriodUnpaid { background: #fff1f2; border-color: #fecaca; }
+.feActivePanel .fixedPeriodPaid { background: #ecfdf3; border-color: #bbf7d0; }
+.feActivePanel .fixedPeriodProgress { font-size: 11px; }
+.feActivePanel .fixedCycleLine { border-top: 0; padding-top: 4px; padding-bottom: 9px; }
+.fePeriodItems { display: grid; gap: 9px; padding: 0 12px 11px; }
+.feActivePanel .fixedItemCard { display: block; border-radius: 13px; padding: 11px 12px; }
+.feActivePanel .fixedItemUnpaid { background: #fffafa; border-color: #fecaca; }
+.feActivePanel .fixedItemPaid { background: #f7fef9; border-color: #bbf7d0; }
+.feActivePanel .fixedItemHeading { display: flex; align-items: center; gap: 7px; }
+.feActivePanel .fixedItemHeading > strong:first-child { font-size: 13px; }
+.feActivePanel .fixedItemAmount { margin-left: auto; font-size: 13px; white-space: nowrap; }
+.feItemActions { display: flex; align-items: center; gap: 7px; margin-top: 9px; padding-top: 8px; border-top: 1px solid #f1e8e8; }
+.feItemActions .fixedItemHint { margin-right: auto; }
+.feItemActions > button { min-height: 29px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 10px; border: 1px solid var(--border); border-radius: 9px; color: var(--text); background: white; font-size: 10px; font-weight: 700; cursor: pointer; }
+.feItemActions > .fixedPayButton { border-color: #2563eb; color: white; background: #2563eb; }
+.feAddItem { box-sizing: border-box; width: calc(100% - 24px); flex: 0 0 auto; min-height: 38px; margin: 0 12px 12px; display: flex; justify-content: center; align-items: center; gap: 8px; border: 1px dashed #fb7185; border-radius: 11px; color: #e11d48; background: #fffafa; font-size: 12px; font-weight: 700; cursor: pointer; }
+.feCyclePill { flex: 0 0 auto; padding: 7px 12px; color: #2563eb; background: #eff6ff; border-radius: 999px; font-size: 10px; font-weight: 700; }
+.feWarningLink { flex: 0 0 auto; border: 0; background: transparent; color: #dc2626; font-size: 11px; padding: 7px; cursor: pointer; }
+.fixedDialog.feScheduleDialog, .fixedDialog.feInfoDialog, .fixedDialog.feItemDialog, .fixedDialog.feVerifyDialog, .fixedDialog.feWarningDialog { width: min(560px, calc(100vw - 32px)); max-height: min(90vh, 820px); padding: 0; overflow: auto; border: 1px solid #dbe3ee; border-radius: 20px; background: #fff; color: #111827; box-shadow: 0 24px 80px #0f172a38; }
+.fixedDialog.feScheduleDialog::backdrop, .fixedDialog.feInfoDialog::backdrop, .fixedDialog.feItemDialog::backdrop, .fixedDialog.feVerifyDialog::backdrop, .fixedDialog.feWarningDialog::backdrop { background: #17212ecc; backdrop-filter: blur(3px); }
+.fixedDialog.feScheduleDialog > header, .fixedDialog.feItemDialog > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; padding: 24px 26px 18px; border-bottom: 1px solid #edf1f6; }
+.fixedDialog.feScheduleDialog header h2, .fixedDialog.feInfoDialog h2, .fixedDialog.feItemDialog h2, .fixedDialog.feVerifyDialog h2, .fixedDialog.feWarningDialog h2 { margin: 0; color: #111827; font-size: 21px; line-height: 1.3; }
+.fixedDialog.feScheduleDialog header p, .fixedDialog.feItemDialog header p { margin: 6px 0 0; color: #64748b; font-size: 13px; }
+.fixedDialog.feItemDialog header .fePeriodContext { margin-top: 3px; color: #334155; font-size: 14px; font-weight: 700; }
+.fixedDialog.feScheduleDialog .dialogClose, .fixedDialog.feItemDialog .dialogClose { position: static; flex: 0 0 auto; display: grid; place-items: center; width: 34px; height: 34px; border: 0; background: transparent; color: #64748b; cursor: pointer; }
+.feDialogBody { display: grid; gap: 22px; padding: 22px 26px; }
+.feScheduleDialog .fixedFormLabel, .feItemDialog .fixedFormLabel { display: grid; gap: 8px; color: #111827; font-size: 13px; font-weight: 700; }
+.feDateRow { display: flex; gap: 10px; }
+.feDateRow input, .feItemDialog input { box-sizing: border-box; min-width: 0; width: 100%; height: 44px; padding: 0 13px; border: 1px solid #dbe3ee; border-radius: 12px; background: #fff; color: #111827; font: inherit; font-weight: 500; }
+.feFrequency { display: flex; gap: 10px; margin: 0; padding: 0; border: 0; }
+.feFrequency legend { margin-bottom: 10px; color: #111827; font-size: 13px; font-weight: 700; }
+.feFrequency button { position: relative; flex: 1; min-width: 0; min-height: 80px; display: grid; align-content: center; gap: 5px; padding: 12px; border: 1px solid #dbe3ee; border-radius: 13px; text-align: left; color: #111827; background: white; cursor: pointer; }
+.feFrequency button strong { font-size: 13px; }
+.feFrequency button span { color: #64748b; font-size: 11px; }
+.feFrequency button i { position: absolute; top: 13px; right: 12px; width: 14px; height: 14px; border: 1px solid #cbd5e1; border-radius: 50%; }
+.feFrequency .feFrequencySelected { border: 2px solid #2563eb; color: #2563eb; background: #eff6ff; }
+.feFrequency .feFrequencySelected span { color: #2563eb; }
+.feFrequency .feFrequencySelected i { border: 4px solid #2563eb; }
+.feNext { min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid #bfdbfe; border-radius: 12px; color: #111827; background: #eff6ff; font-size: 12px; }
+.feNext svg, .feNext strong { color: #2563eb; }
+.feDialogFooter, .feItemDialog form > footer { display: flex; justify-content: flex-end; gap: 10px; padding: 15px 26px 20px; border-top: 1px solid #edf1f6; background: #f8fafc; }
+.fixedDialog .dialogConfirm, .fixedDialog .dialogCancel { min-height: 42px; padding: 0 17px; border-radius: 11px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.fixedDialog .dialogConfirm { border: 1px solid #2563eb; color: white; background: #2563eb; }
+.fixedDialog .dialogCancel { border: 1px solid #dbe3ee; color: #111827; background: white; }
+.fixedDialog.feInfoDialog { width: min(600px, calc(100vw - 32px)); }
+.feInfoDialog > header { display: flex; align-items: center; gap: 13px; padding: 22px 25px; border-bottom: 1px solid #edf1f6; }
+.feInfoDialog > header > span { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%; color: #2563eb; background: #eff6ff; }
+.feInfoDialog > header p { margin: 4px 0 0; color: #64748b; font-size: 12px; }
+.feInfoList { display: grid; gap: 10px; padding: 18px 25px; }
+.feInfoList section { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid #edf1f6; border-radius: 13px; background: #f8fafc; }
+.feInfoList section > svg { flex: 0 0 auto; width: 20px; height: 20px; color: #2563eb; }
+.feInfoList strong { color: #111827; font-size: 13px; }
+.feInfoList p { margin: 4px 0 0; color: #475569; font-size: 12px; line-height: 1.5; }
+.feInfoDialog > footer { display: flex; justify-content: flex-end; padding: 15px 25px 20px; border-top: 1px solid #edf1f6; background: #f8fafc; }
+.feItemDialog form { display: grid; gap: 18px; padding-top: 18px; }
+.feItemDialog form > .fixedFormLabel { margin: 0 26px; }
+.feItemDialog form > footer { margin-top: 4px; }
+.feAmountInput { position: relative; }
+.feAmountInput > span { position: absolute; z-index: 1; left: 13px; top: 13px; color: #64748b; pointer-events: none; }
+.fixedDialog.feItemDialog .feAmountInput input { box-sizing: border-box; padding-left: 42px; }
+.feVerifyDialog { text-align: center; padding: 27px !important; }
+.feVerifyIcon { width: 62px; height: 62px; display: grid; place-items: center; margin: 0 auto 16px; border-radius: 50%; color: #d97706; background: #fef3c7; }
+.feVerifyDialog > p, .feWarningDialog > p { color: #475569; font-size: 14px; line-height: 1.55; }
+.feVerifyDialog > footer, .feWarningDialog > footer { display: flex; gap: 10px; margin-top: 22px; }
+.feVerifyDialog > footer > button { flex: 1; }
+.feWarningDialog { width: min(440px, calc(100vw - 32px)) !important; padding: 0 !important; text-align: left; }
+.feWarningHeader { display: flex; align-items: flex-start; gap: 12px; padding: 18px 20px 15px; border-bottom: 1px solid #fecdd3; background: #fff1f2; }
+.feWarningHeader > span { width: 36px; height: 36px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; color: #e11d48; background: #ffe4e6; }
+.feWarningHeader h2 { margin: 0 !important; font-size: 15px !important; }
+.feWarningHeader p { margin: 5px 0 0; color: #64748b; font-size: 11px; line-height: 1.45; }
+.feWarningList { display: grid; gap: 10px; max-height: 300px; overflow: auto; padding: 16px 20px; }
+.feWarningPeriod { overflow: hidden; border: 1px solid #fecaca; border-radius: 12px; background: #fffafa; }
+.feWarningPeriod > header { display: flex; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #ffe4e6; color: #334155; font-size: 11px; }
+.feWarningPeriod > header b, .feWarningPeriod p b { color: #be123c; white-space: nowrap; }
+.feWarningPeriod > div { padding: 2px 12px; }
+.feWarningPeriod p { display: flex; justify-content: space-between; gap: 10px; margin: 0; padding: 8px 0; color: #475569; font-size: 11px; }
+.feWarningPeriod p + p { border-top: 1px solid #f1e8e8; }
+.feWarningDialog > footer { display: flex; justify-content: flex-end; margin: 0; padding: 14px 20px; border-top: 1px solid #edf1f6; background: #f8fafc; }
+
 .fixedHeader {
   flex: 0 0 auto;
   display: flex;

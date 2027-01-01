@@ -1,548 +1,124 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import {
-  Calendar,
-  Check,
-  ChevronDown,
-  CircleAlert,
-  Clock,
-  Eye,
-  Plus,
-  SquarePen,
-  TriangleAlert,
-} from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { Calendar, Check, ChevronDown, CircleAlert, Clock, Eye, Lock, SquarePen, Plus, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import s from "../pages/BusinessPages.module.css";
 
 const INITIAL_ASSET = 4_630_000;
 const INITIAL_OUTCOME = 7_820_000;
-
-type ExpenseItem = {
-  id: string;
-  name: string;
-  amount: number;
-};
-
-type PeriodExpenseItem = ExpenseItem & {
-  overrideAmount?: number;
-  paid: boolean;
-};
-
-type ExpensePeriod = {
-  id: string;
-  dueDate: string;
-  label: string;
-  items: PeriodExpenseItem[];
-};
-
-type TrackerState = {
-  hasInitializedFE: boolean;
-  initializedDate: string;
-  startMonth: string;
-  template: ExpenseItem[];
-  periods: ExpensePeriod[];
-  totalAsset: number;
-  outcome: number;
-};
-
-type Props = {
-  onBalancesChange: (balances: { totalAsset: number; outcome: number }) => void;
-};
-
-const emptyState: TrackerState = {
-  hasInitializedFE: false,
-  initializedDate: "",
-  startMonth: "",
-  template: [],
-  periods: [],
-  totalAsset: INITIAL_ASSET,
-  outcome: INITIAL_OUTCOME,
-};
-
-const rupiah = (value: number) =>
-  new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0,
-  }).format(value);
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
-function localIsoDate(date: Date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function monthKey(value: string) {
-  return value.slice(0, 7);
-}
-
-function formatMonth(value: string) {
-  const [year, month] = value.slice(0, 7).split("-").map(Number);
-  return new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1));
-}
-
-function formatDate(value: string) {
-  const [year, month, day] = value.split("-").map(Number);
-  const monthName = new Intl.DateTimeFormat("id-ID", { month: "short" }).format(new Date(year, month - 1, 1));
-  return `${pad(day)} ${monthName} ${year}`;
-}
-
-function addMonthsClamped(anchorDate: string, offset: number) {
-  const [year, month, day] = anchorDate.split("-").map(Number);
-  const target = new Date(year, month - 1 + offset, 1);
-  const targetYear = target.getFullYear();
-  const targetMonth = target.getMonth();
-  const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
-  return `${targetYear}-${pad(targetMonth + 1)}-${pad(Math.min(day, lastDay))}`;
-}
-
-function createPeriod(dueDate: string, label: string, template: ExpenseItem[]): ExpensePeriod {
-  return {
-    id: `period-${dueDate}`,
-    dueDate,
-    label,
-    items: template.map((item) => ({ ...item, paid: false })),
-  };
-}
-
-function periodsThroughCurrentMonth(state: TrackerState, today: Date): TrackerState {
-  if (!state.hasInitializedFE || !state.initializedDate || state.periods.length === 0) return state;
-
-  const periods = [...state.periods];
-  const currentMonth = monthKey(localIsoDate(today));
-  for (let index = 1; ; index += 1) {
-    const dueDate = addMonthsClamped(state.initializedDate, index);
-    if (monthKey(dueDate) > currentMonth) break;
-    const id = `period-${dueDate}`;
-    if (!periods.some((period) => period.id === id)) {
-      periods.push(createPeriod(dueDate, formatMonth(dueDate), state.template));
-    }
+type Frequency = "weekly" | "monthly" | "yearly";
+type ExpenseItem = { id: string; name: string; amount: number; paid: boolean };
+type ExpensePeriod = { id: string; dueDate: string; label: string; items: ExpenseItem[] };
+type TrackerState = { initializedDate: string; frequency: Frequency; periods: ExpensePeriod[]; totalAsset: number; outcome: number };
+type Props = { onBalancesChange: (balances: { totalAsset: number; outcome: number }) => void };
+const rupiah = (value: number) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(value);
+const pad = (n: number) => String(n).padStart(2, "0");
+const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseDate = (value: string) => { const [y, m, d] = value.split("-").map(Number); return new Date(y, m - 1, d); };
+const formatDate = (value: string) => new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" }).format(parseDate(value));
+const formatPeriod = (value: string, frequency: Frequency) => frequency === "weekly"
+  ? `Minggu ke-${Math.ceil(parseDate(value).getDate() / 7)} · ${new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(parseDate(value))}`
+  : new Intl.DateTimeFormat("id-ID", { month: frequency === "monthly" ? "long" : undefined, year: "numeric" }).format(parseDate(value));
+function addCycle(anchor: string, frequency: Frequency, count: number) {
+  const date = parseDate(anchor);
+  if (frequency === "weekly") date.setDate(date.getDate() + count * 7);
+  else {
+    const targetMonth = date.getMonth() + count * (frequency === "yearly" ? 12 : 1);
+    const lastDay = new Date(date.getFullYear(), targetMonth + 1, 0).getDate();
+    return iso(new Date(date.getFullYear(), targetMonth, Math.min(date.getDate(), lastDay)));
   }
-
-  periods.sort((left, right) => left.dueDate.localeCompare(right.dueDate));
-  return { ...state, periods };
+  return iso(date);
 }
+const makePeriod = (dueDate: string, frequency: Frequency): ExpensePeriod => ({ id: `period-${dueDate}`, dueDate, label: formatPeriod(dueDate, frequency), items: [] });
 
 export default function FixedExpensesTracker({ onBalancesChange }: Props) {
-  const [state, setState] = useState<TrackerState>(() => ({ ...emptyState }));
-  const [formOpen, setFormOpen] = useState(false);
-  const [templateOpen, setTemplateOpen] = useState(false);
+  const [state, setState] = useState<TrackerState | null>(null);
+  const [initOpen, setInitOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [warningOpen, setWarningOpen] = useState(false);
   const [verification, setVerification] = useState<{ periodId: string; itemId: string } | null>(null);
-  const [override, setOverride] = useState<{ periodId: string; itemId: string; amount: string } | null>(null);
-  const [expandedPeriod, setExpandedPeriod] = useState<string | null>(null);
-  const [draftDate, setDraftDate] = useState("");
-  const [draftMonth, setDraftMonth] = useState("");
-  const [draftItems, setDraftItems] = useState<ExpenseItem[]>([]);
-
-  const createDialog = useRef<HTMLDialogElement>(null);
-  const templateDialog = useRef<HTMLDialogElement>(null);
-  const infoDialog = useRef<HTMLDialogElement>(null);
-  const warningDialog = useRef<HTMLDialogElement>(null);
-  const verificationDialog = useRef<HTMLDialogElement>(null);
-  const overrideDialog = useRef<HTMLDialogElement>(null);
-  const observedPeriodCount = useRef(0);
-  const pendingWarning = useRef(false);
-
+  const [editing, setEditing] = useState<{ periodId: string; item: ExpenseItem } | null>(null);
+  const [draftDate, setDraftDate] = useState(iso(new Date()));
+  const [frequency, setFrequency] = useState<Frequency>("monthly");
+  const [activePeriodId, setActivePeriodId] = useState("");
+  const [itemName, setItemName] = useState("");
+  const [itemAmount, setItemAmount] = useState("");
+  const dialogInit = useRef<HTMLDialogElement>(null), dialogInfo = useRef<HTMLDialogElement>(null), dialogAdd = useRef<HTMLDialogElement>(null), dialogWarning = useRef<HTMLDialogElement>(null), dialogVerify = useRef<HTMLDialogElement>(null), dialogEdit = useRef<HTMLDialogElement>(null);
+  useEffect(() => { onBalancesChange(state ? { totalAsset: state.totalAsset, outcome: state.outcome } : { totalAsset: INITIAL_ASSET, outcome: INITIAL_OUTCOME }); }, [state, onBalancesChange]);
   useEffect(() => {
-    onBalancesChange({ totalAsset: state.totalAsset, outcome: state.outcome });
-  }, [state, onBalancesChange]);
-
-  useEffect(() => {
-    const periodCount = state.periods.length;
-    if (state.hasInitializedFE && periodCount > observedPeriodCount.current) {
-      if (infoOpen) pendingWarning.current = true;
-      else setWarningOpen(true);
-    }
-    observedPeriodCount.current = periodCount;
-  }, [state.hasInitializedFE, state.periods.length, infoOpen]);
-
-  useEffect(() => {
-    if (!infoOpen && pendingWarning.current) {
-      pendingWarning.current = false;
-      setWarningOpen(true);
-    }
-  }, [infoOpen]);
-
-  useEffect(() => {
-    const dialogs: Array<[boolean, RefObject<HTMLDialogElement>, () => void]> = [
-      [formOpen, createDialog, () => setFormOpen(false)],
-      [templateOpen, templateDialog, () => setTemplateOpen(false)],
-      [infoOpen, infoDialog, () => setInfoOpen(false)],
-      [warningOpen, warningDialog, () => setWarningOpen(false)],
-      [verification !== null, verificationDialog, () => setVerification(null)],
-      [override !== null, overrideDialog, () => setOverride(null)],
+    const pairs: Array<[boolean, RefObject<HTMLDialogElement>, () => void]> = [
+      [initOpen, dialogInit, () => setInitOpen(false)], [infoOpen, dialogInfo, () => setInfoOpen(false)], [addOpen, dialogAdd, () => setAddOpen(false)], [warningOpen, dialogWarning, () => setWarningOpen(false)], [verification !== null, dialogVerify, () => setVerification(null)], [editing !== null, dialogEdit, () => setEditing(null)],
     ];
-    dialogs.forEach(([open, ref, close]) => {
-      const dialog = ref.current;
-      if (!dialog) return;
-      if (open && !dialog.open) dialog.showModal();
-      if (!open && dialog.open) dialog.close();
-    });
-  }, [formOpen, templateOpen, infoOpen, warningOpen, verification, override]);
-
+    pairs.forEach(([open, ref, close]) => { const dialog = ref.current; if (!dialog) return; if (open && !dialog.open) dialog.showModal(); if (!open && dialog.open) dialog.close(); });
+  }, [initOpen, infoOpen, addOpen, warningOpen, verification, editing]);
   useEffect(() => {
-    if (!state.hasInitializedFE) return;
-    const updatePeriods = () => {
-      setState((current) => {
-        const updated = periodsThroughCurrentMonth(current, new Date());
-        return updated.periods.length === current.periods.length ? current : updated;
-      });
-    };
-    updatePeriods();
-
-    const now = new Date();
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    const timeout = window.setTimeout(updatePeriods, nextMonth.getTime() - now.getTime() + 1000);
-    return () => window.clearTimeout(timeout);
-  }, [state]);
-
-  const openCreate = () => {
-    const now = new Date();
-    setDraftDate(localIsoDate(now));
-    setDraftMonth(`${now.getFullYear()}-${pad(now.getMonth() + 1)}`);
-    setDraftItems([{ id: `expense-${Date.now()}`, name: "", amount: 0 }]);
-    setFormOpen(true);
-  };
-
-  const editDraftItem = (id: string, changes: Partial<ExpenseItem>) => {
-    setDraftItems((items) => items.map((item) => item.id === id ? { ...item, ...changes } : item));
-  };
-
-  const normalizedItems = () => draftItems.map((item) => ({
-    ...item,
-    name: item.name.trim(),
-    amount: Number(item.amount),
-  }));
-
+    if (!state) return;
+    const tick = () => setState(current => {
+      if (!current) return current;
+      const periods = [...current.periods];
+      for (let i = 1; ; i++) { const due = addCycle(current.initializedDate, current.frequency, i); if (due > iso(new Date())) break; if (!periods.some(p => p.dueDate === due)) periods.push(makePeriod(due, current.frequency)); }
+      return periods.length === current.periods.length ? current : { ...current, periods };
+    });
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(timer);
+  }, [state?.initializedDate, state?.frequency]);
   const saveInitialization = (event: FormEvent) => {
     event.preventDefault();
-    const items = normalizedItems();
-    const today = localIsoDate(new Date());
-    const currentMonth = monthKey(today);
-    if (
-      !draftDate
-      || !draftMonth
-      || draftDate > today
-      || draftMonth > currentMonth
-      || items.length === 0
-      || items.some((item) => !item.name || !Number.isFinite(item.amount) || item.amount < 0)
-    ) return;
-    const initializedState: TrackerState = {
-      hasInitializedFE: true,
-      initializedDate: draftDate,
-      startMonth: draftMonth,
-      template: items,
-      periods: [createPeriod(draftDate, formatMonth(draftMonth), items)],
-      totalAsset: INITIAL_ASSET,
-      outcome: INITIAL_OUTCOME,
-    };
-    const currentPeriods = periodsThroughCurrentMonth(initializedState, new Date());
-    setState(currentPeriods);
-    setExpandedPeriod(currentPeriods.periods[currentPeriods.periods.length - 1].id);
-    setFormOpen(false);
-    setInfoOpen(true);
+    if (!draftDate) return;
+    const now = iso(new Date());
+    if (draftDate > now) return;
+    const periods = [makePeriod(draftDate, frequency)];
+    for (let i = 1; ; i++) { const due = addCycle(draftDate, frequency, i); if (due > now) break; periods.push(makePeriod(due, frequency)); }
+    setState({ initializedDate: draftDate, frequency, periods, totalAsset: INITIAL_ASSET, outcome: INITIAL_OUTCOME });
+    setActivePeriodId(periods[periods.length - 1]?.id ?? ""); setInitOpen(false); setInfoOpen(true);
   };
-
-  const openTemplateEditor = () => {
-    setDraftItems(state.template.map((item) => ({ ...item })));
-    setTemplateOpen(true);
+  const openAdd = (periodId: string) => { setActivePeriodId(periodId); setItemName(""); setItemAmount(""); setAddOpen(true); };
+  const saveItem = (event: FormEvent) => {
+    event.preventDefault(); const amount = Number(itemAmount); if (!state || !itemName.trim() || !Number.isFinite(amount) || amount <= 0) return;
+    const item: ExpenseItem = { id: `expense-${Date.now()}`, name: itemName.trim(), amount, paid: false };
+    setState(current => current ? { ...current, periods: current.periods.map(p => p.id === activePeriodId ? { ...p, items: [...p.items, item] } : p) } : current); setAddOpen(false);
   };
+  const saveEdit = (event: FormEvent) => { event.preventDefault(); if (!state || !editing || !editing.item.name.trim() || editing.item.amount <= 0) return; setState(current => current ? { ...current, periods: current.periods.map(p => p.id === editing.periodId ? { ...p, items: p.items.map(i => i.id === editing.item.id ? editing.item : i) } : p) } : current); setEditing(null); };
+  const target = state && verification ? state.periods.find(p => p.id === verification.periodId)?.items.find(i => i.id === verification.itemId) : undefined;
+  const confirmPayment = () => { if (!state || !verification || !target || target.paid) return setVerification(null); setState(current => current ? { ...current, totalAsset: current.totalAsset - target.amount, outcome: current.outcome + target.amount, periods: current.periods.map(p => p.id === verification.periodId ? { ...p, items: p.items.map(i => i.id === target.id ? { ...i, paid: true } : i) } : p) } : current); setVerification(null); };
+  const currentPeriod = state?.periods[state.periods.length - 1];
+  const unpaid = state?.periods.flatMap(p => p.items.filter(i => !i.paid).map(item => ({ period: p, item }))) ?? [];
+  const nextDate = draftDate ? addCycle(draftDate, frequency, 1) : "";
 
-  const saveTemplate = (event: FormEvent) => {
-    event.preventDefault();
-    const items = normalizedItems();
-    if (items.length === 0 || items.some((item) => !item.name || !Number.isFinite(item.amount) || item.amount < 0)) return;
-    setState((current) => ({ ...current, template: items }));
-    setTemplateOpen(false);
-  };
+  if (!state) return <>
+    <article className={`${s.panel} ${s.fixedExpensesPanel}`}>
+      <header className={s.fixedHeader}><div><h2>Pengeluaran Tetap</h2></div></header>
+      <div className={s.fixedEmpty}><span className={s.fixedEmptyIcon}><CircleAlert size={30} aria-hidden="true" /></span><strong>Template Fixed Expenses belum diinisialisasi</strong><p>Buat template pengeluaran tetap untuk mulai membuat periode pembayaran.</p><button type="button" onClick={() => { setDraftDate(iso(new Date())); setInitOpen(true); }}><Plus size={14} /> Buat Template Fixed Expenses</button></div>
+    </article>
+    <dialog ref={dialogInit} className={`${s.fixedDialog} ${s.feScheduleDialog}`} onClose={() => setInitOpen(false)}>
+      <header><div><h2>Inisialisasi Fixed Expenses</h2><p>Atur jadwal siklus pencatatan pengeluaran tetap toko Anda.</p></div><button className={s.dialogClose} aria-label="Tutup" type="button" onClick={() => setInitOpen(false)}><X size={19}/></button></header>
+      <form onSubmit={saveInitialization}><div className={s.feDialogBody}><label className={s.fixedFormLabel}>Tanggal Inisialisasi<div className={s.feDateRow}><input type="date" value={draftDate} max={iso(new Date())} onChange={e => setDraftDate(e.target.value)} required/><button type="button" className={s.dialogCancel} onClick={() => setDraftDate(iso(new Date()))}>Hari ini</button></div></label>
+        <fieldset className={s.feFrequency}><legend>Siklus Pencatatan</legend>{([ ["weekly", "Mingguan", "tiap 7 hari"], ["monthly", "Bulanan", "tiap 1 bulan"], ["yearly", "Tahunan", "tiap 12 bulan"] ] as const).map(([value, title, note]) => <button type="button" aria-pressed={frequency === value} className={frequency === value ? s.feFrequencySelected : ""} onClick={() => setFrequency(value)} key={value}><strong>{title}</strong><span>{note}</span><i/></button>)}</fieldset>
+        <div className={s.feNext}><Clock size={17}/> Siklus berikutnya: <strong>{nextDate && formatDate(nextDate)}</strong></div></div><footer className={s.feDialogFooter}><button type="button" className={s.dialogCancel} onClick={() => setInitOpen(false)}>Batal</button><button type="submit" className={s.dialogConfirm}>Simpan Inisialisasi</button></footer></form>
+    </dialog>
+    <dialog ref={dialogInfo} className={`${s.fixedDialog} ${s.feInfoDialog}`} onClose={() => setInfoOpen(false)}><header><span><CircleAlert size={21}/></span><div><h2>Informasi Penting</h2><p>Cara kerja pencatatan Pengeluaran Tetap (Fixed Expenses)</p></div></header><div className={s.feInfoList}><section><Calendar/><div><strong>Siklus otomatis</strong><p>Periode pencatatan dibuat otomatis sesuai jadwal Mingguan, Bulanan, atau Tahunan.</p></div></section><section><Lock/><div><strong>Anti-hapus untuk akurasi audit</strong><p>Item pengeluaran tetap tidak dapat dihapus. Anda dapat mengubahnya pada periode terkait.</p></div></section><section><SquarePen/><div><strong>Edit khusus periode</strong><p>Item baru dan perubahan hanya berlaku untuk periode yang sedang dipilih.</p></div></section><section><ShieldCheck/><div><strong>Verifikasi 2 langkah</strong><p>Setuju akan memotong Total Aset dan menambah Outcome setelah konfirmasi akhir.</p></div></section></div><footer><button className={s.dialogConfirm} onClick={() => setInfoOpen(false)}>Saya Mengerti</button></footer></dialog>
+  </>;
 
-  const saveOverride = (event: FormEvent) => {
-    event.preventDefault();
-    if (!override) return;
-    const amount = Number(override.amount);
-    if (!Number.isFinite(amount) || amount < 0) return;
-    setState((current) => ({
-      ...current,
-      periods: current.periods.map((period) => period.id === override.periodId ? {
-        ...period,
-        items: period.items.map((item) => item.id === override.itemId ? { ...item, overrideAmount: amount } : item),
-      } : period),
-    }));
-    setOverride(null);
-  };
-
-  const paymentTarget = verification
-    ? state.periods
-        .map((period) => ({ period, item: period.items.find((candidate) => candidate.id === verification.itemId) }))
-        .find((entry) => entry.period.id === verification.periodId)
-    : undefined;
-
-  const confirmPayment = () => {
-    if (!verification || !paymentTarget?.item || paymentTarget.item.paid) {
-      setVerification(null);
-      return;
-    }
-    const amount = paymentTarget.item.overrideAmount ?? paymentTarget.item.amount;
-    setState((current) => ({
-      ...current,
-      totalAsset: current.totalAsset - amount,
-      outcome: current.outcome + amount,
-      periods: current.periods.map((period) => period.id === verification.periodId ? {
-        ...period,
-        items: period.items.map((item) => item.id === verification.itemId ? { ...item, paid: true } : item),
-      } : period),
-    }));
-    setVerification(null);
-  };
-
-  const today = localIsoDate(new Date());
-  const currentMonth = monthKey(today);
-  const overduePeriods = state.periods
-    .filter((period) => monthKey(period.dueDate) <= currentMonth)
-    .map((period) => ({
-      period,
-      unpaid: period.items.filter((item) => !item.paid),
-      total: period.items.reduce((sum, item) => sum + (item.paid ? 0 : item.overrideAmount ?? item.amount), 0),
-    }))
-    .filter(({ unpaid }) => unpaid.length > 0);
-  const unpaidCount = overduePeriods.reduce((total, entry) => total + entry.unpaid.length, 0);
-  const currentPeriod = state.periods[state.periods.length - 1];
-  const currentPeriodTotal = currentPeriod?.items.reduce((sum, item) => sum + (item.overrideAmount ?? item.amount), 0) ?? 0;
-  const currentPeriodPaidAmount = currentPeriod?.items.reduce(
-    (sum, item) => sum + (item.paid ? item.overrideAmount ?? item.amount : 0),
-    0,
-  ) ?? 0;
-  const currentPeriodPaidCount = currentPeriod?.items.filter((item) => item.paid).length ?? 0;
-
-  const itemFormFields = (prefix: string) => (
-    <div className={s.fixedTemplateEditor}>
-      {draftItems.map((item, index) => (
-        <div className={s.fixedTemplateRow} key={item.id}>
-          <input
-            aria-label={`${prefix} nama item ${index + 1}`}
-            placeholder="Nama pengeluaran"
-            value={item.name}
-            onChange={(event) => editDraftItem(item.id, { name: event.target.value })}
-            required
-          />
-          <input
-            aria-label={`${prefix} nominal item ${index + 1}`}
-            type="number"
-            min="0"
-            step="1000"
-            placeholder="Nominal"
-            value={item.amount}
-            onChange={(event) => editDraftItem(item.id, { amount: Number(event.target.value) })}
-            required
-          />
-        </div>
-      ))}
-    </div>
-  );
-
-  const addDraftItem = () => {
-    setDraftItems((items) => [...items, { id: `expense-${Date.now()}-${items.length}`, name: "", amount: 0 }]);
-  };
-
-  if (!state.hasInitializedFE) {
-    return (
-      <>
-        <article className={`${s.panel} ${s.fixedExpensesPanel}`}>
-          <header className={s.fixedHeader}>
-            <div>
-              <h2>Pengeluaran Tetap</h2>
-            </div>
-          </header>
-          <div className={s.fixedEmpty}>
-            <span className={s.fixedEmptyIcon}><CircleAlert size={30} aria-hidden="true" /></span>
-            <strong>Template Fixed Expenses belum diinisialisasi</strong>
-            <p>Buat template pengeluaran tetap untuk mulai membuat periode pembayaran.</p>
-            <button type="button" onClick={openCreate}><Plus size={14} /> Buat Template</button>
-          </div>
-        </article>
-        <dialog ref={createDialog} className={s.fixedDialog} onClose={() => setFormOpen(false)}>
-          <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setFormOpen(false)}>×</button>
-          <h2>Inisialisasi Fixed Expenses</h2>
-          <form onSubmit={saveInitialization}>
-            <div className={s.fixedDateFields}>
-              <label>Tanggal inisialisasi<input type="date" max={today} value={draftDate} onChange={(event) => setDraftDate(event.target.value)} required /></label>
-              <label>Bulan/tahun awal<input type="month" max={currentMonth} value={draftMonth} onChange={(event) => setDraftMonth(event.target.value)} required /></label>
-            </div>
-            {itemFormFields("Template")}
-            <button type="button" className={s.fixedAddItem} onClick={addDraftItem}><Plus size={13} /> Tambah item</button>
-            <button type="submit" className={s.dialogConfirm}>Simpan Inisialisasi</button>
-          </form>
-        </dialog>
-        <dialog ref={infoDialog} className={s.fixedDialog} onClose={() => setInfoOpen(false)}>
-          <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setInfoOpen(false)}>×</button>
-          <h2>Informasi Penting</h2>
-          <ul className={s.fixedInfoList}>
-            <li>Siklus bulanan berikutnya mengikuti tanggal inisialisasi. Tanggal 29–31 disesuaikan ke hari terakhir bulan, lalu kembali ke tanggal jangkar bila tersedia.</li>
-            <li>Item Fixed Expenses tidak dapat dihapus dari template maupun periode.</li>
-            <li>Edit nominal pada periode tertentu hanya memengaruhi periode itu. Edit Template berlaku untuk periode baru ke depan.</li>
-            <li>Pembayaran menggunakan verifikasi 2 langkah, langsung memotong Total Aset dan menambah Outcome.</li>
-          </ul>
-          <button type="button" className={s.dialogConfirm} onClick={() => setInfoOpen(false)}>Mengerti</button>
-        </dialog>
-      </>
-    );
-  }
-
-  return (
-    <>
-      <article className={`${s.panel} ${s.fixedExpensesPanel}`}>
-        <header className={s.fixedHeader}>
-          <div>
-            <h2>Pengeluaran Tetap</h2>
-            <p>
-              {currentPeriodPaidCount}/{currentPeriod?.items.length ?? 0} lunas · {rupiah(currentPeriodPaidAmount)} / {rupiah(currentPeriodTotal)}
-            </p>
-          </div>
-          <button type="button" className={s.fixedEditTemplate} onClick={openTemplateEditor}>
-            <Eye size={14} /> Inisialisasi / Edit Template
-          </button>
-        </header>
-        <div className={s.fixedPeriodList}>
-          {state.periods.map((period, periodIndex) => {
-            const allPaid = period.items.every((item) => item.paid);
-            const isExpanded = expandedPeriod === period.id;
-            const total = period.items.reduce((sum, item) => sum + (item.overrideAmount ?? item.amount), 0);
-            const paidCount = period.items.filter((item) => item.paid).length;
-            const paidAmount = period.items.reduce(
-              (sum, item) => sum + (item.paid ? item.overrideAmount ?? item.amount : 0),
-              0,
-            );
-            const remaining = total - paidAmount;
-            const cycleStart = periodIndex === 0
-              ? addMonthsClamped(state.initializedDate, -1)
-              : state.periods[periodIndex - 1].dueDate;
-            return (
-              <article key={period.id} className={`${s.fixedPeriodCard} ${allPaid ? s.fixedPeriodPaid : s.fixedPeriodUnpaid}`}>
-                <button
-                  type="button"
-                  className={s.fixedPeriodSummary}
-                  aria-expanded={isExpanded}
-                  onClick={() => setExpandedPeriod(isExpanded ? null : period.id)}
-                >
-                  <span className={s.fixedPeriodTop}>
-                    <span className={s.fixedPeriodTitle}>
-                      <strong>{period.label}</strong>
-                      <span className={`${s.fixedPeriodStatus} ${allPaid ? s.fixedStatusPaid : s.fixedStatusUnpaid}`}>
-                        {allPaid ? <Check size={13} /> : <TriangleAlert size={13} />}
-                        {allPaid ? "Lunas" : "Belum bayar"}
-                      </span>
-                    </span>
-                    <ChevronDown size={16} className={isExpanded ? s.fixedChevronOpen : ""} />
-                  </span>
-                  <span className={s.fixedPeriodProgress}>
-                    {paidCount}/{period.items.length} lunas · Total {rupiah(total)} · <span>Sisa {rupiah(remaining)}</span>
-                  </span>
-                </button>
-                {isExpanded && (
-                  <>
-                    <div className={s.fixedCycleLine}>
-                      <Calendar size={14} />
-                      <span>Siklus: <strong>{formatDate(cycleStart)} – {formatDate(period.dueDate)}</strong></span>
-                    </div>
-                    <div className={s.fixedPeriodItems}>
-                      {period.items.map((item) => (
-                        <article className={`${s.fixedItemCard} ${item.paid ? s.fixedItemPaid : s.fixedItemUnpaid}`} key={item.id}>
-                          <div className={s.fixedItemContent}>
-                            <div className={s.fixedItemHeading}>
-                              <strong>{item.name}</strong>
-                              {item.overrideAmount !== undefined && <span className={s.fixedAdjustedBadge}>Disesuaikan</span>}
-                              <Eye size={12} className={s.fixedInspectIcon} aria-label="Info pengeluaran" />
-                            </div>
-                            <strong className={`${s.fixedItemAmount} ${item.paid ? s.fixedAmountPaid : s.fixedAmountUnpaid}`}>
-                              {rupiah(item.overrideAmount ?? item.amount)}
-                            </strong>
-                            <small className={s.fixedItemHint}>
-                              {item.paid
-                                ? <><Check size={13} /> Sudah dibayar (tercatat di saldo)</>
-                                : <><Clock size={13} /> Klik “Bayar” untuk verifikasi 2 langkah</>}
-                            </small>
-                          </div>
-                          <div className={s.fixedItemActions}>
-                            <button type="button" onClick={() => setOverride({
-                              periodId: period.id,
-                              itemId: item.id,
-                              amount: String(item.overrideAmount ?? item.amount),
-                            })} disabled={item.paid}><SquarePen size={12} /> Edit</button>
-                            {item.paid
-                              ? <span className={s.fixedPaidBadge}><Check size={13} /> Lunas</span>
-                              : <button type="button" className={s.fixedPayButton} onClick={() => setVerification({ periodId: period.id, itemId: item.id })}>Bayar</button>}
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      </article>
-
-      <dialog ref={templateDialog} className={s.fixedDialog} onClose={() => setTemplateOpen(false)}>
-        <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setTemplateOpen(false)}>×</button>
-        <h2>Edit Template</h2>
-        <p className={s.fixedDialogNote}>Perubahan diterapkan untuk periode baru. Periode yang sudah ada tetap menjadi snapshot.</p>
-        <form onSubmit={saveTemplate}>
-          {itemFormFields("Template")}
-          <button type="button" className={s.fixedAddItem} onClick={addDraftItem}><Plus size={13} /> Tambah item</button>
-          <button type="submit" className={s.dialogConfirm}>Simpan Template</button>
-        </form>
-      </dialog>
-
-      <dialog ref={overrideDialog} className={s.fixedDialog} onClose={() => setOverride(null)}>
-        <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setOverride(null)}>×</button>
-        <h2>Edit Nominal Periode</h2>
-        <form onSubmit={saveOverride}>
-          <label className={s.fixedFormLabel}>Nominal baru
-            <input type="number" min="0" step="1000" value={override?.amount ?? ""} onChange={(event) => setOverride((current) => current ? { ...current, amount: event.target.value } : current)} required />
-          </label>
-          <p className={s.fixedDialogNote}>Perubahan ini hanya memengaruhi periode yang dipilih.</p>
-          <button type="submit" className={s.dialogConfirm}>Simpan Perubahan</button>
-        </form>
-      </dialog>
-
-      <dialog ref={verificationDialog} className={s.fixedDialog} onClose={() => setVerification(null)}>
-        <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setVerification(null)}>×</button>
-        <h2>Verifikasi Pembayaran</h2>
-        {paymentTarget?.item && (
-          <>
-            <p>Pembayaran sebesar <strong>{rupiah(paymentTarget.item.overrideAmount ?? paymentTarget.item.amount)}</strong> akan dipotong dari Total Aset dan ditambahkan ke Outcome.</p>
-            <p className={s.fixedDialogNote}>Transaksi tetap dicatat meskipun periode ini sudah lewat.</p>
-            <div className={s.fixedDialogActions}>
-              <button type="button" className={s.dialogCancel} onClick={() => setVerification(null)}>Cek ulang</button>
-              <button type="button" className={s.dialogConfirm} onClick={confirmPayment}>Setuju</button>
-            </div>
-          </>
-        )}
-      </dialog>
-
-      <dialog ref={warningDialog} className={`${s.fixedDialog} ${s.fixedWarningDialog}`} onClose={() => setWarningOpen(false)}>
-        <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setWarningOpen(false)}>×</button>
-        <h2>Perhatian, terdapat {unpaidCount} pengeluaran yang belum diverifikasi</h2>
-        <div className={s.fixedWarningDetails}>
-          {overduePeriods.map(({ period, total }) => (
-            <p key={period.id}><Calendar size={14} /><strong>{period.label}</strong><span>{rupiah(total)}</span></p>
-          ))}
-        </div>
-        <button type="button" className={s.dialogConfirm} onClick={() => setWarningOpen(false)}>Tutup</button>
-      </dialog>
-
-      <dialog ref={infoDialog} className={s.fixedDialog} onClose={() => setInfoOpen(false)}>
-        <button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setInfoOpen(false)}>×</button>
-        <h2>Informasi Penting</h2>
-        <ul className={s.fixedInfoList}>
-          <li>Siklus bulanan berikutnya mengikuti tanggal inisialisasi. Tanggal 29–31 disesuaikan ke hari terakhir bulan, lalu kembali ke tanggal jangkar bila tersedia.</li>
-          <li>Item Fixed Expenses tidak dapat dihapus dari template maupun periode.</li>
-          <li>Edit nominal pada periode tertentu hanya memengaruhi periode itu. Edit Template berlaku untuk periode baru ke depan.</li>
-          <li>Pembayaran menggunakan verifikasi 2 langkah, langsung memotong Total Aset dan menambah Outcome.</li>
-        </ul>
-        <button type="button" className={s.dialogConfirm} onClick={() => setInfoOpen(false)}>Mengerti</button>
-      </dialog>
-    </>
-  );
+  const itemsTotal = currentPeriod?.items.reduce((n, i) => n + i.amount, 0) ?? 0;
+  const itemsPaid = currentPeriod?.items.filter(i => i.paid).length ?? 0;
+  const paidAmount = currentPeriod?.items.reduce((n, i) => n + (i.paid ? i.amount : 0), 0) ?? 0;
+  return <>
+    <article className={`${s.panel} ${s.fixedExpensesPanel} ${s.feActivePanel}`}>
+      <header className={s.fixedHeader}><div><h2>Pengeluaran Tetap</h2><p>{itemsPaid}/{currentPeriod?.items.length ?? 0} lunas · {rupiah(paidAmount)} / {rupiah(itemsTotal)}</p></div><span className={s.feCyclePill}>{state.frequency === "weekly" ? "Mingguan" : state.frequency === "monthly" ? "Bulanan" : "Tahunan"}</span></header>
+      <div className={s.fixedPeriodList}>{state.periods.map((period, index) => {
+        const total = period.items.reduce((n, i) => n + i.amount, 0), done = period.items.filter(i => i.paid).length, paid = period.items.reduce((n, i) => n + (i.paid ? i.amount : 0), 0), remaining = total - paid, allPaid = period.items.length > 0 && done === period.items.length;
+        const cycleStart = addCycle(state.initializedDate, state.frequency, index - 1);
+        return <section key={period.id} className={`${s.fixedPeriodCard} ${allPaid ? s.fixedPeriodPaid : s.fixedPeriodUnpaid}`}>
+          <div className={s.fixedPeriodSummary}><span className={s.fixedPeriodTop}><span className={s.fixedPeriodTitle}><strong>{period.label}</strong><span className={`${s.fixedPeriodStatus} ${allPaid ? s.fixedStatusPaid : s.fixedStatusUnpaid}`}>{allPaid ? <Check size={13}/> : <TriangleAlert size={13}/>} {allPaid ? "Lunas" : "Belum bayar"}</span></span><ChevronDown size={16}/></span><span className={s.fixedPeriodProgress}>{done}/{period.items.length} lunas · Total {rupiah(total)} · <span>Sisa {rupiah(remaining)}</span></span><small className={s.fixedCycleLine}><Calendar size={14}/> Siklus: <strong>{formatDate(cycleStart)} – {formatDate(period.dueDate)}</strong></small></div>
+          <div className={s.fePeriodItems}>{period.items.map(item => <article key={item.id} className={`${s.fixedItemCard} ${item.paid ? s.fixedItemPaid : s.fixedItemUnpaid}`}><div className={s.fixedItemHeading}><strong>{item.name}</strong><Eye size={13} className={s.fixedInspectIcon}/><strong className={`${s.fixedItemAmount} ${item.paid ? s.fixedAmountPaid : s.fixedAmountUnpaid}`}>{rupiah(item.amount)}</strong></div><div className={s.feItemActions}><small className={s.fixedItemHint}>{item.paid ? <><Check size={13}/> Lunas</> : <><Clock size={13}/> Belum diverifikasi</>}</small><button type="button" onClick={() => setEditing({ periodId: period.id, item: { ...item } })} disabled={item.paid}><SquarePen size={13}/> Edit</button>{!item.paid && <button type="button" className={s.fixedPayButton} onClick={() => setVerification({ periodId: period.id, itemId: item.id })}>Bayar</button>}</div></article>)}</div>
+          <button type="button" className={s.feAddItem} onClick={() => openAdd(period.id)}><Plus size={16}/> Tambah item</button>
+        </section>;
+      })}</div>
+      {unpaid.length > 0 && <button type="button" className={s.feWarningLink} onClick={() => setWarningOpen(true)}>Lihat pengeluaran belum diverifikasi ({unpaid.length})</button>}
+    </article>
+    <dialog ref={dialogAdd} className={`${s.fixedDialog} ${s.feItemDialog}`} onClose={() => setAddOpen(false)}><header><div><h2>Tambah Item Baru</h2><p className={s.fePeriodContext}>{state.periods.find(p => p.id === activePeriodId)?.label}</p><p>Khusus periode ini saja, tidak mengubah template.</p></div><button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setAddOpen(false)}><X size={19}/></button></header><form onSubmit={saveItem}><label className={s.fixedFormLabel}>Nama Pengeluaran<input value={itemName} onChange={e => setItemName(e.target.value)} placeholder="Contoh: Gaji Admin atau Listrik Toko" required/></label><label className={s.fixedFormLabel}>Nominal (Rp)<div className={s.feAmountInput}><span>Rp</span><input type="number" min="1" step="1" value={itemAmount} onChange={e => setItemAmount(e.target.value)} placeholder="Contoh: 400000" required/></div></label><footer><button type="button" className={s.dialogCancel} onClick={() => setAddOpen(false)}>Batal</button><button className={s.dialogConfirm}>Simpan Item</button></footer></form></dialog>
+    <dialog ref={dialogEdit} className={`${s.fixedDialog} ${s.feItemDialog}`} onClose={() => setEditing(null)}><header><div><h2>Edit Item — {state.periods.find(p => p.id === editing?.periodId)?.label}</h2><p>Perubahan hanya berlaku untuk periode ini.</p></div><button type="button" className={s.dialogClose} aria-label="Tutup" onClick={() => setEditing(null)}><X size={19}/></button></header><form onSubmit={saveEdit}><label className={s.fixedFormLabel}>Nama Pengeluaran<input value={editing?.item.name ?? ""} onChange={e => setEditing(v => v ? { ...v, item: { ...v.item, name: e.target.value } } : v)} required/></label><label className={s.fixedFormLabel}>Nominal (Rp)<input type="number" min="1" value={editing?.item.amount ?? ""} onChange={e => setEditing(v => v ? { ...v, item: { ...v.item, amount: Number(e.target.value) } } : v)} required/></label><footer><button type="button" className={s.dialogCancel} onClick={() => setEditing(null)}>Batal</button><button className={s.dialogConfirm}>Simpan Perubahan</button></footer></form></dialog>
+    <dialog ref={dialogVerify} className={`${s.fixedDialog} ${s.feVerifyDialog}`} onClose={() => setVerification(null)}><span className={s.feVerifyIcon}><TriangleAlert size={27}/></span><h2>Verifikasi Pembayaran</h2><p>Potong <strong>{target ? rupiah(target.amount) : ""}</strong> dari Total Aset untuk <strong>{target?.name}</strong> ({state.periods.find(p => p.id === verification?.periodId)?.label})?</p><footer><button className={s.dialogCancel} onClick={() => setVerification(null)}>Cek ulang</button><button className={s.dialogConfirm} onClick={confirmPayment}>Setuju</button></footer></dialog>
+    <dialog ref={dialogWarning} className={`${s.fixedDialog} ${s.feWarningDialog}`} onClose={() => setWarningOpen(false)}><header className={s.feWarningHeader}><span><TriangleAlert size={19}/></span><div><h2>Pengeluaran Belum Diverifikasi</h2><p>Ringkasan item yang masih belum lunas:</p></div></header><div className={s.feWarningList}>{state.periods.map(period => { const items = period.items.filter(item => !item.paid); if (!items.length) return null; const total = items.reduce((sum, item) => sum + item.amount, 0); return <section className={s.feWarningPeriod} key={period.id}><header><strong>{period.label}</strong><b>{rupiah(total)}</b></header><div>{items.map(item => <p key={item.id}><span>{item.name}</span><b>{rupiah(item.amount)}</b></p>)}</div></section>; })}</div><footer><button className={s.dialogConfirm} onClick={() => setWarningOpen(false)}>Tutup</button></footer></dialog>
+  </>;
 }
