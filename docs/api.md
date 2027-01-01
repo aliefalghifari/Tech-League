@@ -91,10 +91,10 @@ Response list:
 | GET | `/stores/{storeId}` | anggota toko | Detail toko + role toko (`owner`/`staff`, AXUM-07/09; non-member `404`) |
 | PATCH | `/stores/{storeId}` | owner toko | Ubah nama toko (AXUM-07/09; non-member `404`) |
 | POST | `/stores` | user terautentikasi | Buat toko + membership `owner` + default finansial secara atomik (AXUM-10) |
-| GET | `/stores/{storeId}/orders` | anggota toko | Daftar pesanan toko (AXUM-10; nested `storeId`) |
-| POST | `/stores/{storeId}/orders` | owner toko | Buat pesanan (AXUM-10) |
-| GET | `/stores/{storeId}/orders/{orderId}` | anggota toko | Detail pesanan (AXUM-10) |
-| PATCH | `/stores/{storeId}/orders/{orderId}` | owner toko | Ubah status/pembayaran/catatan + efek stok/finansial (AXUM-10) |
+| GET | `/stores/{storeId}/orders` | anggota toko | Daftar pesanan toko + ringkasan `paymentAccount` (AXUM-10/FIN-06; nested `storeId`) |
+| POST | `/stores/{storeId}/orders` | owner toko | Buat pesanan dengan `paymentAccountId` wajib (AXUM-10/FIN-06) |
+| GET | `/stores/{storeId}/orders/{orderId}` | anggota toko | Detail pesanan + `paymentAccount` (AXUM-10/FIN-06) |
+| PATCH | `/stores/{storeId}/orders/{orderId}` | owner toko | Ubah status/pembayaran/catatan/akun pembayaran + efek stok/finansial (AXUM-10/FIN-06) |
 | GET | `/stores/{storeId}/fixed-expense-templates` | anggota toko | Daftar template pengeluaran tetap (FIN-03A) |
 | POST | `/stores/{storeId}/fixed-expense-templates` | anggota toko | Buat template pengeluaran tetap (FIN-03A) |
 | GET | `/stores/{storeId}/fixed-expense-templates/{templateId}` | anggota toko | Detail template pengeluaran tetap (FIN-03A) |
@@ -104,6 +104,8 @@ Response list:
 | GET | `/stores/{storeId}/fixed-expense-reminders` | anggota toko | Generate on-demand + daftar reminder (FIN-03A) |
 | GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | anggota toko | Detail reminder (FIN-03A) |
 | POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | anggota toko | Konfirmasi pembayaran + buat expense/cash outflow atomik (FIN-03A) |
+| GET | `/stores/{storeId}/financial-accounts` | anggota toko | Daftar akun finansial toko + filter `isActive` (FIN-05) |
+| POST | `/stores/{storeId}/financial-accounts` | owner toko | Buat akun finansial toko (`cash`/`bank`/`ewallet`) (FIN-05) |
 | GET | `/stores/{storeId}/financial-transactions` | anggota toko | Daftar transaksi finansial dengan filter + pagination (FIN-04) |
 | POST | `/stores/{storeId}/financial-transactions` | anggota toko | Catat manual income atau expense variable + cash movement atomik (FIN-04) |
 | GET | `/stores/{storeId}/financial-transactions/{transactionId}` | anggota toko | Detail transaksi + seluruh cash movement/reversal (FIN-04) |
@@ -285,6 +287,8 @@ Objek `Order`:
   "paymentStatus": "unpaid",
   "totalAmount": 298000,
   "notes": null,
+  "paymentAccountId": "uuid-akun",
+  "paymentAccount": { "id": "uuid-akun", "name": "Rekening Operasional", "accountType": "bank" },
   "paidAt": null,
   "items": [
     { "id": "uuid", "productId": "uuid", "sku": "TSK-014", "name": "Tas Selempang Kanvas",
@@ -329,36 +333,51 @@ Query: `status`, `paymentStatus`, `search` (cocok `orderNumber`/`customerName`),
 Error: `400 VALIDATION_ERROR` (`storeId`/query tidak valid) · `401 UNAUTHENTICATED` (tanpa/token invalid/akun nonaktif) · `404 NOT_FOUND` (bukan anggota toko atau toko tidak ada).
 
 ### `POST /stores/{storeId}/orders` (JWT + `owner` toko)
-Request: `{ "customerName", "customerPhone"?, "customerAddress"?, "notes"?, "items": [{ "productId", "quantity", "unitPrice"? }] }`
+Request: `{ "customerName", "customerPhone"?, "customerAddress"?, "notes"?, "paymentAccountId", "items": [{ "productId", "quantity", "unitPrice"? }] }`
 - `customerName` wajib, trim 1–120 karakter; `customerPhone` opsional 5–30 karakter; `customerAddress` opsional maks. 500 karakter; `notes` opsional maks. 1000 karakter. Field asing ditolak `400 VALIDATION_ERROR`.
+- `paymentAccountId` wajib (UUID `financial_accounts.id`). Akun harus ada, aktif, dan milik toko yang sama; akun tidak ada/lintas toko → `404 NOT_FOUND`, akun nonaktif → `409 CONFLICT`, UUID tidak valid/tidak dikirim/null → `400 VALIDATION_ERROR`. Validasi berjalan dalam transaksi yang sama dengan create order; kegagalan tidak menyisakan order/item parsial.
 - `items`: 1–100 baris; `quantity` integer ≥ 1; `productId` harus produk toko (`isActive = true`, jika tidak → `400 VALIDATION_ERROR`/`404 NOT_FOUND` untuk produk toko lain).
 - `unitPrice` default = `products.price` saat ini; jika dikirim harus integer ≥ 0.
 - `totalAmount` dihitung server = jumlah `lineTotal`.
-- `orderNumber` dibuat server, format `INV-<angka>` (unik per toko). Status awal `pending`, pembayaran `unpaid`. Tidak mengubah stok.
+- `orderNumber` dibuat server, format `INV-<angka>` (unik per toko). Status awal selalu `pending`, pembayaran `unpaid` (pemilihan akun tidak menandai order sudah dibayar). Tidak mengubah stok.
 
-`201`: `Order`. Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `403 FORBIDDEN` (staff) · `404 NOT_FOUND` (bukan anggota, toko/produk tidak ada, produk toko lain) · `409 CONFLICT` (mis. `orderNumber`/SKU bentrok).
+`201`: `Order` (memuat `paymentAccountId` dan `paymentAccount { id, name, accountType }`). Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `403 FORBIDDEN` (staff) · `404 NOT_FOUND` (bukan anggota, toko/produk tidak ada, produk atau akun toko lain) · `409 CONFLICT` (mis. akun nonaktif atau `orderNumber`/SKU bentrok).
 
 ### `GET /stores/{storeId}/orders/{orderId}` (JWT + anggota toko `owner`/`staff`)
 `200`: `Order`. Error: `400 VALIDATION_ERROR` (UUID path tidak valid) · `401 UNAUTHENTICATED` · `404 NOT_FOUND` (bukan anggota, toko tidak ada, atau pesanan tidak ada/milik toko lain).
 
 ### `PATCH /stores/{storeId}/orders/{orderId}` (JWT + `owner` toko)
-Request: subset `{ "status"?, "paymentStatus"?, "notes"? }`. Field asing ditolak `400 VALIDATION_ERROR`; `status`/`paymentStatus` bernilai `null` atau di luar enum ditolak `400`; `notes: null` menghapus catatan.
+Request: subset `{ "status"?, "paymentStatus"?, "notes"?, "paymentAccountId"? }`. Field asing ditolak `400 VALIDATION_ERROR`; `status`/`paymentStatus`/`paymentAccountId` bernilai `null` atau di luar enum/format ditolak `400`; `notes: null` menghapus catatan.
+- `paymentAccountId` (FIN-06): hanya `owner`, hanya boleh diubah selama `paymentStatus = unpaid` dan order belum memiliki `financial_cash_movements`. Akun harus aktif dan milik toko yang sama (tidak ada/lintas toko → `404 NOT_FOUND`, nonaktif → `409 CONFLICT`). Perubahan akun setelah order `paid` atau sudah ada cash movement ditolak `409 CONFLICT`. Bila request mengubah akun dan `paymentStatus: paid` sekaligus, update order + validasi akun berjalan atomik di bawah lock order; akun baru yang tersimpan dipakai untuk inflow. `null` tidak dapat dipakai menghapus pilihan akun.
 - `status` hanya transisi yang diizinkan di atas; selain itu `409 INVALID_TRANSITION`.
 - `paymentStatus`: `unpaid` → `paid` (server set `paidAt = now`), `paid` → `refunded` (`paidAt` dipertahankan); selain itu `409 INVALID_TRANSITION`.
 - **Efek stok**: saat transisi status ke `shipped`, server membuat `stock_movements` `reason = 'sale'`, `delta = -quantity` per item (`reference_type = 'order'`, `reference_id = order.id`, `created_by` = user). Trigger `stock_movements_integrity` (migration `0010_stock_movement_actor_store_members.sql`) memvalidasi `created_by` melalui `store_members` toko produk (dengan fallback kompatibilitas untuk data legacy yang masih memakai `users.store_id`; runtime Axum tidak membaca kolom legacy itu). Jika stok salah satu item kurang → `409 INSUFFICIENT_STOCK` dan **seluruh perubahan dibatalkan** (transaksi DB, status tidak berubah).
 - **Efek finansial (FIN-02)**: seluruh efek berada dalam transaksi yang sama dengan perubahan order (gagal salah satu → rollback total).
   - Saat transisi status menjadi `completed`, server mencatat satu `financial_transactions` `transaction_type = 'income'`, `source_type = 'order_completion'`, `order_id = order.id`, `amount = order.totalAmount` tersimpan, `status = 'posted'`, `occurred_at` = waktu transisi, memakai kategori income default aktif milik toko. Order dengan `totalAmount = 0` ditolak `409 INVALID_TRANSITION` dan seluruh PATCH rollback.
-  - Cash inflow hanya untuk pembayaran aktual (`direction = 'inflow'`) pada akun default aktif milik toko, sebesar nilai pendapatan order dan `occurred_at = order.paidAt`:
+  - Cash inflow hanya untuk pembayaran aktual (`direction = 'inflow'`) pada akun pembayaran order (`orders.payment_account_id`), sebesar nilai pendapatan order dan `occurred_at = order.paidAt`. Untuk row historis tanpa `payment_account_id`, FIN-02 memakai fallback akun default aktif toko (lihat Catatan FIN-06):
     - order sudah `paid` sebelum completion atau menjadi `paid` pada PATCH completion yang sama → income transaction + cash movement dibuat bersama saat completion;
     - completion saat order masih `unpaid` → hanya income transaction;
     - order yang sudah `completed` lalu `unpaid` → `paid` → hanya cash movement (tanpa income transaction kedua).
-  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut. Pada route Axum, non-member sudah ditolak `404 NOT_FOUND` oleh authorization layer sebelum domain dipanggil, staff ditolak `403 FORBIDDEN`, dan akun nonaktif `401 UNAUTHENTICATED`; seluruh PATCH rollback. Kategori income default atau akun default yang tidak ada/tidak aktif/tidak unik → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` berstatus `posted` per order (sejak migration `0012`; baris historis berstatus `void` tetap tersimpan) dan maksimal satu cash movement inflow untuk key `order:<orderId>:completion:inflow`; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`. Koreksi harga lewat FIN-04 memakai baris void + income pengganti dengan key inflow berbeda sehingga tetap maksimal satu income posted per order.
+  - Aktor pencatat harus pengguna aktif yang terdaftar di `store_members` toko tersebut. Pada route Axum, non-member sudah ditolak `404 NOT_FOUND` oleh authorization layer sebelum domain dipanggil, staff ditolak `403 FORBIDDEN`, dan akun nonaktif `401 UNAUTHENTICATED`; seluruh PATCH rollback. Kategori income default atau akun pembayaran yang tidak ada/tidak aktif → `409 CONFLICT` dan rollback. Idempotency dijaga constraint database: maksimal satu transaksi `order_completion` berstatus `posted` per order (sejak migration `0012`; baris historis berstatus `void` tetap tersimpan) dan maksimal satu cash movement inflow untuk key `order:<orderId>:completion:inflow`; transisi berulang/bersamaan ditolak `409 INVALID_TRANSITION` atau `409 CONFLICT`. Koreksi harga lewat FIN-04 memakai baris void + income pengganti dengan key inflow berbeda sehingga tetap maksimal satu income posted per order.
   - Refund (`paid` → `refunded`) belum memiliki accounting reversal: perilaku transisi pembayaran tidak berubah dan baris finansial yang sudah tercatat tidak diubah/dihapus (keputusan refund accounting masih terbuka).
 - `notes` boleh diubah kapan saja.
 `200`: `Order`. Error: `400 VALIDATION_ERROR` · `401 UNAUTHENTICATED` · `403 FORBIDDEN` (staff) · `404 NOT_FOUND` (bukan anggota, toko/pesanan tidak ada, pesanan toko lain) · `409 INVALID_TRANSITION` · `409 INSUFFICIENT_STOCK` · `409 CONFLICT`.
 
 ### Legacy server sinkron (bukan runtime aktif)
 Route `/api/v1/orders*` (tanpa nested `storeId`) hanya ada di server sinkron legacy yang dipertahankan untuk test; binary utama tidak menjalankannya. Kontrak legacy memakai token sesi opaque terikat `store_id` dan semantik order/stok/finansial yang sama; client baru wajib memakai route Axum `/api/v1/stores/{storeId}/orders*` di atas.
+
+---
+
+## Catatan FIN-06 — Pemilihan Akun Pembayaran Order
+
+FIN-06 menambahkan pilihan akun pembayaran pada order melalui migration `0013_order_payment_account_selection.sql`: kolom nullable `orders.payment_account_id uuid`, composite FK tenant-scoped `(payment_account_id, store_id)` → `financial_accounts (id, store_id)` dengan `ON DELETE RESTRICT`, dan index `(store_id, payment_account_id)`. Tidak ada kolom metode pembayaran terpisah; label UI (`COD`/`Transfer Bank`/`QRIS`) dipetakan UI ke akun `cash`/`bank`/`ewallet`.
+
+- **Create/update**: `paymentAccountId` wajib saat create, opsional saat update; validasi akun aktif + milik toko dilakukan di transaksi yang sama dengan otorisasi dan mutasi order. Order tetap dibuat `pending`/`unpaid`.
+- **Response**: list/detail/create/update memuat `paymentAccountId` dan `paymentAccount { id, name, accountType }`. Untuk row historis tanpa akun keduanya `null`.
+- **Perubahan akun**: hanya owner, hanya selama `paymentStatus = unpaid` dan belum ada cash movement order; pergantian setelah paid/movement atau ke akun nonaktif → `409 CONFLICT`; akun lintas toko/tidak ada → `404 NOT_FOUND`.
+- **Revenue vs cash**: jumlah, kategori, `source_type`, dan total revenue order tidak berubah. Pemilihan akun hanya menentukan `financial_cash_movements.account_id`; semua inflow order (baik completion saat sudah paid maupun pembayaran setelah completed) memakai akun tersimpan pada order. Urutan/lifecycle FIN-02 tidak berubah (tidak ada inflow prematur saat order belum completed).
+- **Order historis/backfill**: migration `0013` mengisi `payment_account_id` order lama hanya bila toko memiliki akun default aktif (`is_default = true AND is_active = true`). Order lama pada toko tanpa akun default aktif dibiarkan `NULL`; saat inflow dibuat, backend memakai fallback akun default aktif FIN-02. Toko baru lewat `POST /api/v1/stores` selalu memiliki akun default `Kas`, sehingga order barunya tidak pernah tanpa akun.
+- **Konkurensi**: update akun memakai lock order `FOR UPDATE` yang sama dengan transisi pembayaran/completion; penggantian akun dan pembayaran bersamaan diserialkan. Bila pembayaran lebih dulu, penggantian ditolak `409 CONFLICT`; bila penggantian lebih dulu, inflow memakai akun baru yang tersimpan. Unique idempotency FIN-02 tetap mencegah inflow ganda.
 
 ---
 
@@ -556,11 +575,11 @@ Menonaktifkan akun (`isActive = false`), data tidak dihapus. `204`. `400` · `40
 
 Fondasi otorisasi toko membaca keanggotaan dari tabel `store_members` (SQLx, query parameterized) berdasarkan `(user_id, store_id)` dan role toko (`owner`/`staff`). Pemeriksaan dilakukan di backend pada setiap request: `AuthenticatedUser` memvalidasi JWT dan akun platform terlebih dahulu, lalu authorization layer memeriksa keanggotaan/role toko. Tidak ada pembacaan `users.role`/`users.store_id` legacy untuk keputusan ini. `platformRole = "admin"` **tidak** otomatis menjadi `owner`/`staff` toko mana pun; admin tetap harus punya baris `store_members` yang sah.
 
-Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A):
-- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), seluruh operasi pesanan (list, create, detail, update), seluruh operasi pengeluaran tetap FIN-03A, serta void transaksi dan koreksi order FIN-04.
-- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap). Untuk FIN-04, `staff` boleh membaca daftar/detail transaksi dan mencatat manual income/expense variable, tetapi tidak boleh void/reversal atau mengoreksi order.
+Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A/FIN-04/FIN-05):
+- `owner`: membaca detail toko, mengubah data toko (`PATCH /stores/{storeId}`), seluruh operasi pesanan (list, create, detail, update), seluruh operasi pengeluaran tetap FIN-03A, membuat akun finansial FIN-05, serta void transaksi dan koreksi order FIN-04.
+- `staff`: membaca detail toko dan pesanan toko (`GET` list/detail pesanan); tidak boleh membuat/mengubah pesanan maupun data toko. Untuk FIN-03A, `staff` **boleh** melakukan seluruh operasi template dan reminder (lihat bagian Pengeluaran Tetap). Untuk FIN-04, `staff` boleh membaca daftar/detail transaksi dan mencatat manual income/expense variable, tetapi tidak boleh void/reversal atau mengoreksi order. Untuk FIN-05, `staff` boleh membaca daftar akun finansial toko tetapi tidak boleh membuat akun.
 - `POST /stores`: tidak membutuhkan role toko yang sudah ada; setiap user aktif terautentikasi dapat membuat toko baru dan otomatis menjadi `owner` toko tersebut.
-- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`; `ViewFinancialTransactions`/`RecordManualFinancialTransaction` = `owner`+`staff`; `VoidFinancialTransaction`/`CorrectOrderFinancials` = `owner`.
+- Matriks ringkas: `ViewStore` = `owner`+`staff`; `ManageStore` = `owner`; `ListOrders` = `owner`+`staff`; `CreateOrder` = `owner`; `ViewOrder` = `owner`+`staff`; `UpdateOrder` = `owner`; `ViewFixedExpenseTemplates`/`ManageFixedExpenseTemplates`/`ViewFixedExpenseReminders`/`ConfirmFixedExpenseReminder` = `owner`+`staff`; `ViewFinancialAccounts` = `owner`+`staff`; `CreateFinancialAccount` = `owner`; `ViewFinancialTransactions`/`RecordManualFinancialTransaction` = `owner`+`staff`; `VoidFinancialTransaction`/`CorrectOrderFinancials` = `owner`.
 - Bukan anggota `store_members` untuk toko tersebut → `404 NOT_FOUND` (baik toko ada maupun tidak; mencegah enumerasi toko). Anggota yang role-nya tidak memiliki permission operasi (mis. `staff` pada `PATCH` toko atau create/update pesanan) → `403 FORBIDDEN`.
 - `storeId` hanya diambil dari path URL. Body request memakai `deny_unknown_fields` sehingga field seperti `storeId`/`role` ditolak `400 VALIDATION_ERROR`; query string seperti `?storeId=...` tidak dipakai untuk identitas/otorisasi. Pembuatan toko lewat `POST /stores` selalu membuat role `owner` untuk pemanggil; role tidak dapat dikirim di body.
 
@@ -580,6 +599,7 @@ Aturan role toko per operasi (AXUM-09/AXUM-10/FIN-03A):
 | GET | `/stores/{storeId}/fixed-expense-reminders` | JWT + anggota toko (`owner`/`staff`) | Daftar reminder + generation on-demand (FIN-03A) |
 | GET | `/stores/{storeId}/fixed-expense-reminders/{reminderId}` | JWT + anggota toko (`owner`/`staff`) | Detail reminder (FIN-03A) |
 | POST | `/stores/{storeId}/fixed-expense-reminders/{reminderId}/confirm` | JWT + anggota toko (`owner`/`staff`) | Konfirmasi pembayaran reminder (FIN-03A) |
+| GET/POST | `/stores/{storeId}/financial-accounts` | GET `owner`/`staff`, POST `owner` | Daftar/buat akun finansial toko (FIN-05) |
 | GET/POST | `/stores/{storeId}/financial-transactions` | JWT + anggota toko (`owner`/`staff`) | Daftar/catat manual transaksi finansial (FIN-04) |
 | GET | `/stores/{storeId}/financial-transactions/{transactionId}` | JWT + anggota toko (`owner`/`staff`) | Detail transaksi + cash movement (FIN-04) |
 | POST | `/stores/{storeId}/financial-transactions/{transactionId}/void` | JWT + `owner` toko | Void transaksi + reversal (FIN-04) |
@@ -681,6 +701,46 @@ Kegagalan salah satu insert atau update me-rollback seluruh transaksi sehingga r
 `0011_fixed_expense_templates_reminders.sql` menambahkan `users.timezone` (NOT NULL default `Asia/Jakarta`, validasi trigger terhadap `pg_timezone_names`), tabel `fixed_expense_templates` dan `fixed_expense_reminders`, composite FK tenant-scoping (`(expense_category_id, store_id)`, `(template_id, store_id)`, `(snapshot_expense_category_id, store_id)`, `(actual_transaction_id, store_id)`), unique `(template_id, due_date)` dan unique `actual_transaction_id`, constraint status/`actual_transaction_id`/`confirmed_at`, trigger kategori fixed yang berlaku, serta index query reminder per toko/status/due date. Migration historis tidak diubah.
 
 Test integrasi PostgreSQL nyata: `backend/tests/fin03a_fixed_expense.rs` (lifecycle/generation/catch-up/konkuren, timezone pengguna, validasi & otorisasi tenant, konfirmasi atomik + rollback + duplikat konkuren). Unit test recurrence: `backend/src/domain/fixed_expense.rs`.
+
+---
+
+## Akun Finansial (FIN-05 — PostgreSQL)
+
+Status: **aktif** di router Axum. Semua route berada di bawah `/api/v1/stores/{storeId}/financial-accounts`, memakai JWT `AuthenticatedUser` + `store_members`, dan menjalankan verifikasi otorisasi di dalam transaksi PostgreSQL yang sama dengan query/mutasi (`authorize_locked`: `users FOR SHARE` → `store_members FOR UPDATE` → resource). `storeId` hanya diambil dari path; ID bukan UUID → `400 VALIDATION_ERROR`. Body memakai `deny_unknown_fields` (`storeId`/`isDefault`/`isActive`/`id`/timestamp audit/field asing ditolak `400`). Non-member atau toko tidak ada → `404 NOT_FOUND`; anggota dengan role tidak berizin → `403 FORBIDDEN`; akun nonaktif/token invalid → `401 UNAUTHENTICATED`.
+
+| Method | Path | Request / Query | Response |
+| --- | --- | --- | --- |
+| GET | `/stores/{storeId}/financial-accounts` | query opsional `isActive=true|false`; default semua akun toko | `200 { "data": [FinancialAccount] }` |
+| POST | `/stores/{storeId}/financial-accounts` | `{ "name", "accountType", "openingBalance"?, "openingBalanceAt"? }` | `201 { "account": FinancialAccount }` |
+
+`FinancialAccount`:
+```json
+{
+  "id": "uuid", "storeId": "uuid", "name": "Rekening Operasional",
+  "accountType": "bank", "openingBalance": 0,
+  "openingBalanceAt": "2027-01-01T00:00:00Z",
+  "isActive": true, "isDefault": false,
+  "createdAt": "2027-01-01T00:00:00Z", "updatedAt": "2027-01-01T00:00:00Z"
+}
+```
+
+### Aturan dan validasi
+- `accountType` wajib enum persis `cash`, `bank`, atau `ewallet` (sama dengan check `financial_accounts_account_type_check`), dipetakan ke kolom `account_type`; response mengembalikan nilai kolom database sebagai `accountType`. Metode pembayaran UI (mis. QRIS/COD/Transfer Bank) tidak dikirim langsung ke `accountType`.
+- `name` wajib, di-trim, 1–100 karakter. `openingBalance` integer rupiah ≥ 0, default `0`. `openingBalanceAt` opsional timestamp ISO-8601 valid (tanggal, waktu, zona `Z`/offset); jika tidak dikirim memakai waktu database saat insert; nilai eksplisit dipertahankan.
+- Akun baru selalu `isActive = true` dan `isDefault = false`. Pembuatan akun tidak pernah mengubah/mengambil alih akun default (`Kas`) hasil provisioning FIN-02; pengelolaan default bukan bagian FIN-05. Tidak ada endpoint update/delete/transfer akun.
+- Daftar dan create dibatasi `store_id` path; daftar diurutkan `created_at ASC` lalu `id ASC` sebagai tie-breaker stabil. Filter `isActive` diterapkan pada SQL bersama `store_id`. Owner dan staff dapat melihat akun aktif maupun nonaktif; hanya owner yang dapat membuat akun.
+- Create berjalan dalam satu transaksi PostgreSQL setelah `authorize_locked`; response berasal dari `RETURNING` row yang tersimpan (termasuk default database). Dua create bersamaan boleh membuat dua akun berbeda; schema tidak mendefinisikan nama unik.
+
+### Error FIN-05
+- `400 VALIDATION_ERROR`: UUID path, query `isActive` bukan `true`/`false`, nama kosong/>100, tipe akun invalid, saldo negatif/non-integer, timestamp invalid, atau field asing/terlarang.
+- `401 UNAUTHENTICATED`: token tidak ada/invalid/kedaluwarsa atau akun nonaktif.
+- `403 FORBIDDEN`: `staff` mencoba membuat akun.
+- `404 NOT_FOUND`: toko tidak ada atau pengguna bukan anggota toko.
+- `500 INTERNAL_ERROR`: kegagalan database tanpa detail internal.
+
+### Database dan test
+- Memakai tabel `financial_accounts` dari migration `0006` + kolom `is_default`/partial unique index `financial_accounts_store_default_key` dari migration `0009`; tidak ada migration baru dan migration historis tidak diubah.
+- Test integrasi PostgreSQL nyata melalui router Axum: `backend/tests/fin05_financial_accounts.rs` (create cash/bank/ewallet + respons/row DB, default `openingBalance`/`openingBalanceAt`, nilai eksplisit, default FIN-02 tetap utuh, list + filter `isActive`, otorisasi owner/staff, non-member/lintas toko `404`, validasi input tanpa row parsial, create bersamaan).
 
 ---
 

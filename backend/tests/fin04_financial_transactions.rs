@@ -494,11 +494,12 @@ async fn seed_product(
     product_id
 }
 
-fn order_payload(items: &[(&str, i64)]) -> Value {
+fn order_payload(items: &[(&str, i64)], payment_account_id: &str) -> Value {
     json!({
         "customerName": "Pelanggan Uji",
         "customerPhone": "08123456789",
         "customerAddress": "Jl. Uji 1",
+        "paymentAccountId": payment_account_id,
         "items": items
             .iter()
             .map(|(product_id, quantity)| json!({
@@ -1676,7 +1677,7 @@ async fn order_price_correction_paid_unpaid_history_and_adjustment() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&[(&product_a, 2)]),
+        &order_payload(&[(&product_a, 2)], &account),
     );
     assert_eq!(created.status, 201, "body={}", created.body);
     let order_id = created.json()["id"].as_str().expect("order id").to_owned();
@@ -1992,7 +1993,7 @@ async fn order_price_correction_paid_unpaid_history_and_adjustment() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&[(&product_b, 2)]),
+        &order_payload(&[(&product_b, 2)], &account),
     );
     assert_eq!(unpaid_created.status, 201, "body={}", unpaid_created.body);
     let unpaid_order_id = unpaid_created.json()["id"]
@@ -2059,7 +2060,7 @@ async fn order_price_correction_paid_unpaid_history_and_adjustment() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&[(&product_b, 1), (&product_c, 1)]),
+        &order_payload(&[(&product_b, 1), (&product_c, 1)], &account),
     );
     assert_eq!(same_created.status, 201, "body={}", same_created.body);
     let same_created_json = same_created.json();
@@ -2124,7 +2125,7 @@ async fn order_price_correction_paid_unpaid_history_and_adjustment() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&[(&product_b, 1)]),
+        &order_payload(&[(&product_b, 1)], &account),
     );
     assert_eq!(refunded_order.status, 201);
     let refunded_order_id = refunded_order.json()["id"]
@@ -2181,7 +2182,7 @@ async fn order_price_correction_paid_unpaid_history_and_adjustment() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&[(&product_b, 1)]),
+        &order_payload(&[(&product_b, 1)], &account),
     );
     assert_eq!(pending_order.status, 201);
     let pending_order_id = pending_order.json()["id"]
@@ -2357,7 +2358,7 @@ async fn concurrent_order_corrections_are_serialized_by_expected_updated_at() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&[(&product, 2)]),
+        &order_payload(&[(&product, 2)], &bank_account),
     );
     assert_eq!(created.status, 201);
     let order_id = created.json()["id"].as_str().expect("order id").to_owned();

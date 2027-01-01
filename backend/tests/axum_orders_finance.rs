@@ -344,11 +344,23 @@ async fn seed_product(
     product_id
 }
 
-fn order_payload(product_id: &str, quantity: i64) -> Value {
+async fn default_account(pool: &SqlxPool, store_id: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT id::text FROM financial_accounts \
+         WHERE store_id = $1::uuid AND is_default = true",
+    )
+    .bind(store_id)
+    .fetch_one(pool.pool())
+    .await
+    .expect("akun default toko")
+}
+
+fn order_payload(product_id: &str, quantity: i64, payment_account_id: &str) -> Value {
     json!({
         "customerName": "Pelanggan Uji",
         "customerPhone": "08123456789",
         "customerAddress": "Jl. Uji 1",
+        "paymentAccountId": payment_account_id,
         "items": [{ "productId": product_id, "quantity": quantity }],
     })
 }
@@ -710,6 +722,8 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
 
     let product_a = seed_product(&pool, &store_a, "PROD-A", 150_000, 10).await;
     let product_b = seed_product(&pool, &store_b, "PROD-B", 90_000, 10).await;
+    let account_a = default_account(&pool, &store_a).await;
+    let account_b = default_account(&pool, &store_b).await;
 
     // Tanpa token → 401 untuk keempat operasi.
     let order_path = format!("/api/v1/stores/{store_a}/orders");
@@ -718,7 +732,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
         (
             "POST",
             order_path.clone(),
-            Some(order_payload(&product_a, 1)),
+            Some(order_payload(&product_a, 1, &account_a)),
         ),
         (
             "GET",
@@ -744,7 +758,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
         server.addr,
         &owner_a,
         &store_a,
-        &order_payload(&product_a, 2),
+        &order_payload(&product_a, 2, &account_a),
     );
     assert_eq!(created.status, 201, "body: {}", created.body);
     let created_json = created.json();
@@ -780,8 +794,12 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
     assert_eq!(staff_detail.status, 200, "body: {}", staff_detail.body);
     assert_eq!(staff_detail.json()["id"], order_a);
 
-    let staff_create =
-        create_order_http(server.addr, &staff, &store_a, &order_payload(&product_a, 1));
+    let staff_create = create_order_http(
+        server.addr,
+        &staff,
+        &store_a,
+        &order_payload(&product_a, 1, &account_a),
+    );
     assert_eq!(staff_create.status, 403, "body: {}", staff_create.body);
     assert_eq!(staff_create.json()["error"]["code"], "FORBIDDEN");
 
@@ -818,7 +836,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
             "outsider create",
             "POST",
             format!("/api/v1/stores/{store_a}/orders"),
-            Some(order_payload(&product_a, 1)),
+            Some(order_payload(&product_a, 1, &account_a)),
         ),
         (
             "outsider detail",
@@ -842,7 +860,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
             "owner B ke toko A create",
             "POST",
             format!("/api/v1/stores/{store_a}/orders"),
-            Some(order_payload(&product_a, 1)),
+            Some(order_payload(&product_a, 1, &account_a)),
         ),
         (
             "owner B ke toko A detail",
@@ -879,7 +897,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
         server.addr,
         &owner_b,
         &store_b,
-        &order_payload(&product_b, 1),
+        &order_payload(&product_b, 1, &account_b),
     );
     assert_eq!(order_b_reply.status, 201, "body: {}", order_b_reply.body);
     let order_b = order_b_reply.json()["id"]
@@ -933,7 +951,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
         server.addr,
         &owner_a,
         &store_a,
-        &order_payload(&product_b, 1),
+        &order_payload(&product_b, 1, &account_a),
     );
     assert_eq!(
         cross_store_product.status, 404,
@@ -945,7 +963,7 @@ async fn order_routes_enforce_role_matrix_and_tenant_isolation() {
     // Manipulasi `storeId` di body ditolak; query string tidak mengganti tenant.
     let manipulated_body = {
         let auth = auth_header(&owner_a);
-        let mut payload = order_payload(&product_a, 1);
+        let mut payload = order_payload(&product_a, 1, &account_a);
         payload["storeId"] = json!(store_b);
         request(
             server.addr,
@@ -1048,13 +1066,14 @@ async fn http_order_lifecycle_records_income_and_payment_inflow() {
     )
     .await;
     let product_id = seed_product(&pool, &store_id, "PROD-FIN", 150_000, 10).await;
+    let account_id = default_account(&pool, &store_id).await;
 
     // Order 1: dibayar sebelum completion, lalu dikirim, lalu selesai.
     let created = create_order_http(
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&product_id, 2),
+        &order_payload(&product_id, 2, &account_id),
     );
     assert_eq!(created.status, 201, "body: {}", created.body);
     let order_1 = created.json()["id"].as_str().expect("order id").to_owned();
@@ -1205,7 +1224,7 @@ async fn http_order_lifecycle_records_income_and_payment_inflow() {
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&product_id, 1),
+        &order_payload(&product_id, 1, &account_id),
     );
     assert_eq!(created_2.status, 201, "body: {}", created_2.body);
     let order_2 = created_2.json()["id"]
@@ -1303,13 +1322,14 @@ async fn http_order_failures_rollback_atomically() {
     )
     .await;
     let product_id = seed_product(&pool, &store_id, "PROD-ROLL", 100_000, 1).await;
+    let account_id = default_account(&pool, &store_id).await;
 
     // Stok tidak cukup saat shipped → 409 dan seluruh perubahan rollback.
     let insufficient = create_order_http(
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&product_id, 2),
+        &order_payload(&product_id, 2, &account_id),
     );
     assert_eq!(insufficient.status, 201, "body: {}", insufficient.body);
     let insufficient_id = insufficient.json()["id"]
@@ -1361,6 +1381,7 @@ async fn http_order_failures_rollback_atomically() {
         &store_id,
         &json!({
             "customerName": "Pelanggan Nol",
+            "paymentAccountId": account_id,
             "items": [{ "productId": product_id, "quantity": 1, "unitPrice": 0 }],
         }),
     );
@@ -1451,11 +1472,12 @@ async fn concurrent_membership_revocation_blocks_order_update() {
     )
     .await;
     let product_id = seed_product(&pool, &store_id, "PROD-RACE", 50_000, 5).await;
+    let account_id = default_account(&pool, &store_id).await;
     let created = create_order_http(
         server.addr,
         &owner,
         &store_id,
-        &order_payload(&product_id, 1),
+        &order_payload(&product_id, 1, &account_id),
     );
     assert_eq!(created.status, 201, "body: {}", created.body);
     let order_id = created.json()["id"].as_str().expect("order id").to_owned();

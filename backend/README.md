@@ -149,6 +149,20 @@ TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
 cargo test --offline --test fin03a_fixed_expense
 ```
 
+Integration test akun finansial (`tests/fin05_financial_accounts.rs`, FIN-05) memakai database test
+bermigrasi sampai `0009_financial_order_income_defaults.sql` atau lebih baru dengan TLS + CA root
+(route Axum memakai `SqlxPool`). Test mencakup create `cash`/`bank`/`ewallet` beserta row database,
+default `openingBalance`/`openingBalanceAt` dan nilai eksplisit, akun baru aktif/non-default tanpa
+mengubah default `Kas` FIN-02, list + filter `isActive` + urutan stabil, otorisasi owner/staff,
+isolasi tenant/non-member `404`, validasi input tanpa row parsial, dan create bersamaan:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
+cargo test --offline --test fin05_financial_accounts
+```
+
 Integration test transaksi finansial & koreksi order (`tests/fin04_financial_transactions.rs`, FIN-04)
 memakai database test bermigrasi sampai `0012_financial_transaction_corrections.sql` dengan TLS + CA
 root (route Axum memakai `SqlxPool`). Test mencakup daftar/detail/filter/pagination transaksi,
@@ -162,6 +176,22 @@ cd backend
 TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
 TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
 cargo test --offline --test fin04_financial_transactions
+```
+
+Integration test pemilihan akun pembayaran order (`tests/fin06_order_payment_accounts.rs`, FIN-06)
+memakai database test bermigrasi sampai `0013_order_payment_account_selection.sql` dengan TLS + CA
+root. Test mencakup create order dengan akun `cash`/`bank`/`ewallet` aktif dan penyimpanan
+`payment_account_id`, respons list/detail/create/update dengan `paymentAccount`, penolakan input
+tanpa order/item parsial, owner mengubah akun hanya saat `unpaid` dan belum ada cash movement,
+penolakan akun nonaktif/lintas toko, inflow FIN-02 memakai akun order pada kedua jalur pembayaran,
+fallback row historis `NULL` ke akun default, rollback kegagalan cash movement, serta serialisasi
+pergantian akun vs pembayaran bersamaan:
+
+```sh
+cd backend
+TEST_DATABASE_URL='postgres://user:pass@db-test.internal:5432/techleague_test' \
+TEST_DATABASE_SSL_ROOT_CERT='/path/ke/ca-test.crt' \
+cargo test --offline --test fin06_order_payment_accounts
 ```
 
 Integration test keamanan & isolasi toko (`tests/axum_store_security.rs`, AXUM-07/08) memakai
@@ -194,4 +224,4 @@ cargo clippy --all-targets --offline -- -D warnings
 Catatan: Clippy saat ini masih gagal pada 2 lint legacy `too_many_arguments`
 (`src/domain/qc/service.rs`, `src/domain/sales/service.rs`) yang berada di luar scope AXUM-05
 (ditambah 1 warning legacy `unused variable` di `tests/http_api.rs` saat seluruh target diperiksa);
-file FIN-03A dan FIN-04 lolos clippy dengan allow lint legacy tersebut.
+file FIN-03A, FIN-04, FIN-05, dan FIN-06 lolos clippy dengan allow lint legacy tersebut.

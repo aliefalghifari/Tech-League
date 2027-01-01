@@ -68,6 +68,10 @@ pub fn create(
 ) -> Result<Response, ApiError> {
     let object = request.json_object()?;
     let customer_name = required_trimmed_text(&object, "customerName", "Nama pelanggan", 1, 120)?;
+    let payment_account_id = validate_uuid(
+        &required_string(&object, "paymentAccountId", "Akun pembayaran")?,
+        "paymentAccountId",
+    )?;
     let customer_phone = match optional_nullable_string_limited(
         &object,
         "customerPhone",
@@ -165,6 +169,7 @@ pub fn create(
             customer_phone,
             customer_address,
             notes,
+            payment_account_id,
             items,
         },
     )?;
@@ -213,6 +218,14 @@ pub fn update(
         None
     };
     let notes = optional_nullable_string_limited(&object, "notes", "Catatan", MAX_NOTES_CHARS)?;
+    let payment_account_id = if object.contains_key("paymentAccountId") {
+        Some(validate_uuid(
+            &required_string(&object, "paymentAccountId", "Akun pembayaran")?,
+            "paymentAccountId",
+        )?)
+    } else {
+        None
+    };
 
     let order = service::update_order(
         client,
@@ -223,6 +236,7 @@ pub fn update(
             requested_status,
             requested_payment,
             notes,
+            payment_account_id,
         },
     )?;
     Ok(Response::json(200, order))

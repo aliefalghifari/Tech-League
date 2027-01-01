@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use tech_league_backend::api::{AppState, Server};
 use tech_league_backend::auth::JwtService;
+use tech_league_backend::db;
 
 fn start_server(database_url: &str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind port test");
@@ -120,6 +121,22 @@ fn full_api_flow_with_database() {
         .expect("user id")
         .to_owned();
     assert_eq!(registered["store"]["categoryName"], "Fashion");
+    let store_id = registered["store"]["id"]
+        .as_str()
+        .expect("store id register")
+        .to_owned();
+    let payment_account_id = {
+        let mut client = db::connect(&database_url).expect("koneksi DB test api_flow");
+        let row = client
+            .query_one(
+                "INSERT INTO financial_accounts (store_id, name, account_type)
+                 VALUES ($1::text::uuid, 'Kas Flow', 'cash')
+                 RETURNING id::text",
+                &[&store_id],
+            )
+            .expect("seed akun pembayaran legacy api_flow");
+        row.get::<_, String>(0)
+    };
 
     let logged_in = expect_status(
         call(
@@ -250,6 +267,7 @@ fn full_api_flow_with_database() {
             Some(&token),
             Some(json!({
                 "customerName": "Budi",
+                "paymentAccountId": payment_account_id,
                 "items": [{ "productId": product_id, "quantity": 2 }],
             })),
         ),

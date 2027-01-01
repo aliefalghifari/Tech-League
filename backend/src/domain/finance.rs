@@ -8,7 +8,7 @@ use postgres::GenericClient;
 use postgres::error::SqlState;
 
 use crate::domain::DomainError;
-use crate::domain::repository::{row_bool, row_i64, row_string};
+use crate::domain::repository::{row_bool, row_i64, row_opt_string, row_string};
 
 /// Default finansial yang dibuat bersama toko baru dalam transaksi yang sama.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +92,63 @@ pub fn ensure_store_member<C: GenericClient>(
         return Err(DomainError::forbidden("Anda bukan anggota toko ini."));
     }
     Ok(())
+}
+
+/// Validasi akun pembayaran order: harus ada, aktif, dan milik toko yang sama.
+///
+/// Dipakai saat create/update order agar pilihan akun tidak pernah menunjuk
+/// akun lintas toko atau akun nonaktif; kegagalan tidak mengubah data apa pun.
+pub fn validate_order_payment_account<C: GenericClient>(
+    client: &mut C,
+    store_id: &str,
+    account_id: &str,
+) -> Result<(), DomainError> {
+    let row = client
+        .query_opt(
+            "SELECT is_active
+             FROM financial_accounts
+             WHERE id = $1::text::uuid AND store_id = $2::text::uuid
+             FOR SHARE",
+            &[&account_id, &store_id],
+        )
+        .map_err(DomainError::from)?;
+    let Some(row) = row else {
+        return Err(DomainError::not_found("Akun pembayaran tidak ditemukan."));
+    };
+    if !row_bool(&row, "is_active")? {
+        return Err(DomainError::conflict("Akun pembayaran tidak aktif."));
+    }
+    Ok(())
+}
+
+fn resolve_order_inflow_account<C: GenericClient>(
+    client: &mut C,
+    store_id: &str,
+    selected_account_id: Option<&str>,
+) -> Result<String, DomainError> {
+    let Some(account_id) = selected_account_id else {
+        return default_account(client, store_id);
+    };
+    let row = client
+        .query_opt(
+            "SELECT is_active
+             FROM financial_accounts
+             WHERE id = $1::text::uuid AND store_id = $2::text::uuid
+             FOR SHARE",
+            &[&account_id, &store_id],
+        )
+        .map_err(DomainError::from)?;
+    let Some(row) = row else {
+        return Err(DomainError::conflict(
+            "Akun pembayaran pesanan tidak tersedia pada toko ini.",
+        ));
+    };
+    if !row_bool(&row, "is_active")? {
+        return Err(DomainError::conflict(
+            "Akun pembayaran pesanan tidak aktif.",
+        ));
+    }
+    Ok(account_id.to_owned())
 }
 
 fn default_income_category<C: GenericClient>(
@@ -208,7 +265,7 @@ pub fn record_order_completion<C: GenericClient>(
 
     let order_row = client
         .query_opt(
-            "SELECT total_amount
+            "SELECT total_amount, payment_account_id::text AS payment_account_id
              FROM orders
              WHERE id = $1::text::uuid AND store_id = $2::text::uuid
              FOR SHARE",
@@ -219,6 +276,7 @@ pub fn record_order_completion<C: GenericClient>(
         return Err(DomainError::not_found("Pesanan tidak ditemukan."));
     };
     let total_amount = row_i64(&order_row, "total_amount")?;
+    let payment_account_id = row_opt_string(&order_row, "payment_account_id")?;
     if total_amount <= 0 {
         return Err(DomainError::invalid_transition(
             "Pesanan dengan total 0 tidak dapat diselesaikan.",
@@ -246,7 +304,8 @@ pub fn record_order_completion<C: GenericClient>(
     let transaction_id = row_string(&transaction_row, "id")?;
 
     if create_inflow {
-        let account_id = default_account(client, store_id)?;
+        let account_id =
+            resolve_order_inflow_account(client, store_id, payment_account_id.as_deref())?;
         insert_order_inflow(
             client,
             store_id,
@@ -271,12 +330,14 @@ pub fn record_order_payment_inflow<C: GenericClient>(
 
     let transaction_row = client
         .query_opt(
-            "SELECT id::text AS id, amount
-             FROM financial_transactions
-             WHERE store_id = $1::text::uuid
-               AND order_id = $2::text::uuid
-               AND source_type = 'order_completion'
-               AND status = 'posted'",
+            "SELECT ft.id::text AS id, ft.amount,
+                    o.payment_account_id::text AS payment_account_id
+             FROM financial_transactions ft
+             JOIN orders o ON o.id = ft.order_id AND o.store_id = ft.store_id
+             WHERE ft.store_id = $1::text::uuid
+               AND ft.order_id = $2::text::uuid
+               AND ft.source_type = 'order_completion'
+               AND ft.status = 'posted'",
             &[&store_id, &order_id],
         )
         .map_err(DomainError::from)?;
@@ -287,7 +348,8 @@ pub fn record_order_payment_inflow<C: GenericClient>(
     };
     let transaction_id = row_string(&transaction_row, "id")?;
     let amount = row_i64(&transaction_row, "amount")?;
-    let account_id = default_account(client, store_id)?;
+    let payment_account_id = row_opt_string(&transaction_row, "payment_account_id")?;
+    let account_id = resolve_order_inflow_account(client, store_id, payment_account_id.as_deref())?;
     insert_order_inflow(
         client,
         store_id,
